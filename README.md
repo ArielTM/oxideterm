@@ -106,7 +106,7 @@ Download the latest release from [GitHub Releases](https://github.com/AnalyseDeC
 | Category | Features |
 |---|---|
 | **Terminal** | Local PTY (zsh/bash/fish/pwsh/WSL2), SSH remote, split panes, broadcast input, session recording/playback (asciicast v2), WebGL rendering, 30+ themes + custom editor, command palette (`⌘K`), zen mode, **trzsz** in-band file transfer |
-| **SSH & Auth** | Connection pooling & multiplexing, ProxyJump (unlimited hops) with topology graph, auto-reconnect with Grace Period, Agent Forwarding. Auth: password, SSH key (RSA/Ed25519/ECDSA), SSH Agent, certificates, keyboard-interactive 2FA, Known Hosts TOFU |
+| **SSH & Auth** | Connection pooling & multiplexing, ProxyJump (unlimited hops) with topology graph, ProxyCommand, auto-reconnect with Grace Period, Agent Forwarding. Auth: password, SSH key (RSA/Ed25519/ECDSA), SSH Agent, certificates, keyboard-interactive 2FA, Known Hosts TOFU |
 | **SFTP** | Dual-pane browser, drag-and-drop, smart preview (images/video/audio/code/PDF/hex/fonts), transfer queue with progress & ETA, bookmarks, archive extraction |
 | **IDE Mode** | CodeMirror 6 with 24 languages, file tree + Git status, multi-tab, conflict resolution, integrated terminal. Optional remote agent for Linux; unsupported architectures can self-build and upload |
 | **Port Forwarding** | Local (-L), Remote (-R), Dynamic SOCKS5 (-D), lock-free message-passing I/O, auto-restore on reconnect, death reporting, idle timeout |
@@ -461,7 +461,7 @@ Measured with `tokei`, excluding dependencies and build artifacts.
 ## Roadmap
 
 - [x] SSH Agent forwarding
-- [ ] Full ProxyCommand support
+- [x] Full ProxyCommand support
 - [ ] Audit logging
 - [ ] Agent enhancements
 - [ ] Session search & quick-switch
