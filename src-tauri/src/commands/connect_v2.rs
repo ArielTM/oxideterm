@@ -987,6 +987,7 @@ pub async fn test_connection(request: ConnectRequest) -> Result<TestConnectionRe
             cols: request.cols,
             rows: request.rows,
             proxy_chain: None,
+            proxy_command: None,
             strict_host_key_checking: true,
             trust_host_key: request.trust_host_key,
             expected_host_key_fingerprint: request.expected_host_key_fingerprint.clone(),

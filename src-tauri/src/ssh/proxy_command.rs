@@ -195,7 +195,7 @@ impl Drop for ChildGuard {
 }
 
 /// User-typed ProxyCommand template plus the runtime values to substitute.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProxyCommandSpec {
     pub template: String,
     pub target_host: String,

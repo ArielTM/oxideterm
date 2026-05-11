@@ -1195,6 +1195,7 @@ impl SshConnectionRegistry {
             cols: config.cols,
             rows: config.rows,
             proxy_chain: None,
+            proxy_command: None,
             strict_host_key_checking: false,
             trust_host_key: config.trust_host_key,
             expected_host_key_fingerprint: config.expected_host_key_fingerprint.clone(),

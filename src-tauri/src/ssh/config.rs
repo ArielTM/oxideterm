@@ -38,6 +38,10 @@ pub struct SshConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_chain: Option<Vec<ProxyHopConfig>>,
 
+    /// Optional ProxyCommand spec (mutually exclusive with `proxy_chain`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_command: Option<crate::ssh::proxy_command::ProxyCommandSpec>,
+
     /// Strict host key checking (default: false for user-friendly behavior)
     /// - true: reject connections to unknown hosts
     /// - false: auto-accept unknown hosts, still reject changed keys
@@ -167,6 +171,7 @@ impl Default for SshConfig {
             cols: 80,
             rows: 24,
             proxy_chain: None,
+            proxy_command: None,
             strict_host_key_checking: false,
             trust_host_key: None,
             expected_host_key_fingerprint: None,
@@ -175,9 +180,22 @@ impl Default for SshConfig {
     }
 }
 
+impl SshConfig {
+    /// Returns `Err` if both `proxy_command` and a non-empty `proxy_chain` are
+    /// set. Enforced at the call-builder boundary in addition to UI checks.
+    pub fn validate_proxy_exclusivity(&self) -> Result<(), String> {
+        let has_chain = self.proxy_chain.as_ref().map_or(false, |c| !c.is_empty());
+        if self.proxy_command.is_some() && has_chain {
+            return Err("proxy_command and proxy_chain are mutually exclusive".to_string());
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ssh::proxy_command::ProxyCommandSpec;
 
     #[test]
     fn test_auth_method_helper_builders() {
@@ -295,5 +313,59 @@ mod tests {
         assert_eq!(round_trip.port, 2222);
         assert_eq!(round_trip.username, "alice");
         assert!(matches!(round_trip.auth, AuthMethod::Agent));
+    }
+
+    #[test]
+    fn validate_proxy_exclusivity_accepts_neither() {
+        let c = SshConfig {
+            host: "h".into(),
+            port: 22,
+            username: "u".into(),
+            auth: AuthMethod::password("p"),
+            timeout_secs: 30,
+            cols: 80,
+            rows: 24,
+            proxy_chain: None,
+            proxy_command: None,
+            strict_host_key_checking: false,
+            trust_host_key: None,
+            expected_host_key_fingerprint: None,
+            agent_forwarding: false,
+        };
+        assert!(c.validate_proxy_exclusivity().is_ok());
+    }
+
+    #[test]
+    fn validate_proxy_exclusivity_rejects_both() {
+        let c = SshConfig {
+            host: "h".into(),
+            port: 22,
+            username: "u".into(),
+            auth: AuthMethod::password("p"),
+            timeout_secs: 30,
+            cols: 80,
+            rows: 24,
+            proxy_chain: Some(vec![ProxyHopConfig {
+                host: "j".into(),
+                port: 22,
+                username: "u".into(),
+                auth: AuthMethod::password("p"),
+            }]),
+            proxy_command: Some(
+                ProxyCommandSpec::from_template(
+                    "sh -c true",
+                    "h".into(),
+                    22,
+                    "u".into(),
+                    None,
+                )
+                .unwrap(),
+            ),
+            strict_host_key_checking: false,
+            trust_host_key: None,
+            expected_host_key_fingerprint: None,
+            agent_forwarding: false,
+        };
+        assert!(c.validate_proxy_exclusivity().is_err());
     }
 }

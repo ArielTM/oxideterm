@@ -413,6 +413,7 @@ async fn test_agent_forward_channel_relays_to_local_agent_socket() {
         cols: 80,
         rows: 24,
         proxy_chain: None,
+        proxy_command: None,
         strict_host_key_checking: false,
         trust_host_key: Some(false),
         expected_host_key_fingerprint: None,
