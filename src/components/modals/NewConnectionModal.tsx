@@ -491,6 +491,15 @@ export const NewConnectionModal = () => {
         return;
       }
 
+      // Skip TCP preflight when ProxyCommand is set: the host is unreachable
+      // via direct DNS+TCP (e.g. AWS SSM instance IDs, cloudflared zero-trust
+      // hostnames). The russh handshake over the proxy will verify the host
+      // key via the same strict/trust policy.
+      if (proxyMode === 'command' && proxyCommand.trim()) {
+        await executeConnect(request);
+        return;
+      }
+
       const preflight = await api.sshPreflight({ host: request.host, port: request.port });
 
       if (preflight.status === 'verified') {
