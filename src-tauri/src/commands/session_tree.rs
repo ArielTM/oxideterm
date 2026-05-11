@@ -438,15 +438,28 @@ pub async fn update_tree_node_state(
 pub async fn set_tree_node_connection(
     state: State<'_, Arc<SessionTreeState>>,
     emitter: State<'_, Arc<crate::router::NodeEventEmitter>>,
+    connection_registry: State<'_, Arc<crate::ssh::SshConnectionRegistry>>,
     node_id: String,
     connection_id: String,
 ) -> Result<(), String> {
     let mut tree = state.tree.write().await;
     tree.set_ssh_connection_id(&node_id, connection_id.clone())
         .map_err(|e| e.to_string())?;
+    drop(tree); // release write lock before any awaits
 
     // Oxide-Next Phase 2: 注册 connectionId → nodeId 映射
     emitter.register(&connection_id, &node_id);
+
+    // After registering the mapping, emit a catch-up state event so the
+    // frontend's nodeStateStore learns the current connection state. The
+    // initial `emit_state_from_connection("connected")` fired by
+    // SshConnectionRegistry::connect was a no-op because the mapping
+    // didn't exist yet; without this catch-up, IDE/SFTP panels that mount
+    // after registration stay stuck in 'disconnected' readiness.
+    if let Some(entry) = connection_registry.get_connection(&connection_id) {
+        let conn_state = entry.state().await;
+        emitter.emit_state_from_connection(&connection_id, &conn_state, "registered");
+    }
 
     Ok(())
 }
