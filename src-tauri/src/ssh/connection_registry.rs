@@ -1503,6 +1503,7 @@ impl SshConnectionRegistry {
                         target_config.rows,
                         target_config.agent_forwarding,
                         auth_banners.clone(),
+                        None,
                     );
                     let connection_auth_banners = session.take_auth_banners();
                     let handle_controller = session.start(connection_id.clone());
@@ -1572,6 +1573,7 @@ impl SshConnectionRegistry {
                         target_config.rows,
                         target_config.agent_forwarding,
                         auth_banners.clone(),
+                        None,
                     );
                     let connection_auth_banners = session.take_auth_banners();
                     let handle_controller = session.start(connection_id.clone());
@@ -1636,6 +1638,7 @@ impl SshConnectionRegistry {
             target_config.rows,
             target_config.agent_forwarding,
             auth_banners,
+            None,
         );
         let connection_auth_banners = session.take_auth_banners();
         let handle_controller = session.start(connection_id.clone());

@@ -21,6 +21,7 @@ use super::auth::{
 use super::config::{AuthMethod, SshConfig};
 use super::error::SshError;
 use super::known_hosts::{HostKeyVerification, get_known_hosts};
+use super::proxy_command::ChildGuard;
 use super::session::SshSession;
 
 pub type AuthBannerSink = Arc<parking_lot::Mutex<Vec<String>>>;
@@ -100,18 +101,24 @@ impl SshClient {
 
         info!("Connecting to SSH server at {}", addr);
 
-        // Resolve address
-        let socket_addr = addr
-            .to_socket_addrs()
-            .map_err(|e| SshError::DnsResolution {
-                address: addr.clone(),
-                message: e.to_string(),
-            })?
-            .next()
-            .ok_or_else(|| SshError::DnsResolution {
-                address: addr.clone(),
-                message: "No address found".to_string(),
-            })?;
+        // Address resolution applies to direct + ProxyJump paths only.
+        // ProxyCommand resolves its own transport — DNS is the proxy binary's job.
+        let socket_addr_opt = if self.config.proxy_command.is_none() {
+            Some(
+                addr.to_socket_addrs()
+                    .map_err(|e| SshError::DnsResolution {
+                        address: addr.clone(),
+                        message: e.to_string(),
+                    })?
+                    .next()
+                    .ok_or_else(|| SshError::DnsResolution {
+                        address: addr.clone(),
+                        message: "No address found".to_string(),
+                    })?,
+            )
+        } else {
+            None
+        };
 
         // SSH keepalive config (defense-in-depth):
         // Layer 1 (here): russh native keepalive — safety net in case app heartbeat stalls
@@ -130,150 +137,184 @@ impl SshClient {
         );
         let auth_banners = handler.auth_banners();
 
-        // Connect with timeout
-        let mut handle = tokio::time::timeout(
-            Duration::from_secs(self.config.timeout_secs),
-            client::connect(Arc::new(ssh_config), socket_addr, handler),
-        )
-        .await
-        .map_err(|_| SshError::Timeout("Connection timed out".to_string()))?
-        .map_err(|e| SshError::ConnectionFailed(e.to_string()))?;
+        // Three-way transport dispatch:
+        //   1. ProxyCommand — spawn child, pipe stdin/stdout as transport, auth inside.
+        //   2. ProxyJump (proxy_chain) — would go through establish_tunneled_connection;
+        //      this path handles the direct case only.
+        //   3. Direct TCP — resolve address, russh::client::connect.
+        let (mut handle, child_guard): (client::Handle<ClientHandler>, Option<ChildGuard>) =
+            if let Some(spec) = self.config.proxy_command.as_ref() {
+                // ProxyCommand path: auth is handled inside connect_via_proxy_command.
+                use crate::ssh::proxy_command::connect_via_proxy_command;
+                let conn = connect_via_proxy_command(
+                    spec,
+                    &self.config.auth,
+                    self.config.timeout_secs,
+                    self.config.trust_host_key,
+                    self.config.expected_host_key_fingerprint.clone(),
+                    self.config.strict_host_key_checking,
+                    self.config.agent_forwarding,
+                )
+                .await?;
+                let (h, g) = conn.into_parts();
+                (h, Some(g))
+            } else {
+                // Direct TCP path (ProxyJump is handled externally).
+                let socket_addr =
+                    socket_addr_opt.expect("non-ProxyCommand path always resolves address");
+                let h = tokio::time::timeout(
+                    Duration::from_secs(self.config.timeout_secs),
+                    client::connect(Arc::new(ssh_config), socket_addr, handler),
+                )
+                .await
+                .map_err(|_| SshError::Timeout("Connection timed out".to_string()))?
+                .map_err(|e| SshError::ConnectionFailed(e.to_string()))?;
+                (h, None)
+            };
 
         debug!("SSH handshake completed");
 
-        // Authenticate.
-        // Step 1: implicit "none" auth probe (mirrors OpenSSH behavior).
-        // Some gateways (e.g. cnb.space) accept "none" auth immediately;
-        // without this probe they'd timeout waiting for a real auth method.
-        // See: https://github.com/AnalyseDeCircuit/oxideterm/issues/95
-        // Step 2: if probe doesn't succeed, fall through to user-selected method.
-        let auth_scope = format!("SSH auth to {}", addr);
-        let authenticated = if let Some(result) =
-            try_none_auth_probe(&mut handle, &self.config.username, &auth_scope).await
-        {
-            result
-        } else {
-            match &self.config.auth {
-                AuthMethod::Password { password } => {
-                    authenticate_password(
+        // Auth flow runs only for direct connections.
+        // ProxyCommand authenticates inside connect_via_proxy_command; do not re-run.
+        if child_guard.is_none() {
+            // Authenticate.
+            // Step 1: implicit "none" auth probe (mirrors OpenSSH behavior).
+            // Some gateways (e.g. cnb.space) accept "none" auth immediately;
+            // without this probe they'd timeout waiting for a real auth method.
+            // See: https://github.com/AnalyseDeCircuit/oxideterm/issues/95
+            // Step 2: if probe doesn't succeed, fall through to user-selected method.
+            let auth_scope = format!("SSH auth to {}", addr);
+            let authenticated = if let Some(result) =
+                try_none_auth_probe(&mut handle, &self.config.username, &auth_scope).await
+            {
+                result
+            } else {
+                match &self.config.auth {
+                    AuthMethod::Password { password } => {
+                        authenticate_password(
+                            &mut handle,
+                            &self.config.username,
+                            password,
+                            DEFAULT_AUTH_TIMEOUT_SECS,
+                            "Password authentication timed out",
+                            "Password authentication timed out (retry)",
+                            "Password auth",
+                        )
+                        .await?
+                    }
+                    AuthMethod::Key {
+                        key_path,
+                        passphrase,
+                    } => {
+                        let key = load_private_key_material(
+                            key_path,
+                            passphrase.as_ref().map(|p| p.as_str()),
+                        )?;
+                        authenticate_publickey_best_algo(&mut handle, &self.config.username, key)
+                            .await?
+                    }
+                    AuthMethod::Agent => {
+                        // Connect to SSH Agent and authenticate
+                        let mut agent = crate::ssh::agent::SshAgentClient::connect().await?;
+                        agent
+                            .authenticate(&mut handle, self.config.username.clone())
+                            .await?;
+                        client::AuthResult::Success
+                    }
+                    AuthMethod::Certificate {
+                        key_path,
+                        cert_path,
+                        passphrase,
+                    } => {
+                        let (key, cert) = load_certificate_auth_material(
+                            key_path,
+                            cert_path,
+                            passphrase.as_ref().map(|p| p.as_str()),
+                        )?;
+
+                        authenticate_certificate_best_algo(
+                            &mut handle,
+                            &self.config.username,
+                            key,
+                            cert,
+                        )
+                        .await?
+                    }
+                    AuthMethod::KeyboardInteractive => {
+                        let Some(app) = app_handle else {
+                            return Err(SshError::AuthenticationFailed(
+                                "KeyboardInteractive requires an interactive UI context"
+                                    .to_string(),
+                            ));
+                        };
+
+                        authenticate_keyboard_interactive(&mut handle, &self.config.username, app)
+                            .await?;
+                        client::AuthResult::Success
+                    }
+                }
+            };
+
+            // Password-to-KBI fallback: if the server rejected password auth
+            // but advertises keyboard-interactive, retry with the same password
+            // via KBI (handles servers like serv00 that only support KBI).
+            if !authenticated.success() {
+                if let AuthMethod::Password { password } = &self.config.auth {
+                    if try_password_as_kbi_fallback(
+                        &authenticated,
                         &mut handle,
                         &self.config.username,
                         password,
-                        DEFAULT_AUTH_TIMEOUT_SECS,
-                        "Password authentication timed out",
-                        "Password authentication timed out (retry)",
-                        "Password auth",
+                        app_handle,
                     )
                     .await?
-                }
-                AuthMethod::Key {
-                    key_path,
-                    passphrase,
-                } => {
-                    let key = load_private_key_material(
-                        key_path,
-                        passphrase.as_ref().map(|p| p.as_str()),
-                    )?;
-                    authenticate_publickey_best_algo(&mut handle, &self.config.username, key)
-                        .await?
-                }
-                AuthMethod::Agent => {
-                    // Connect to SSH Agent and authenticate
-                    let mut agent = crate::ssh::agent::SshAgentClient::connect().await?;
-                    agent
-                        .authenticate(&mut handle, self.config.username.clone())
-                        .await?;
-                    client::AuthResult::Success
-                }
-                AuthMethod::Certificate {
-                    key_path,
-                    cert_path,
-                    passphrase,
-                } => {
-                    let (key, cert) = load_certificate_auth_material(
-                        key_path,
-                        cert_path,
-                        passphrase.as_ref().map(|p| p.as_str()),
-                    )?;
-
-                    authenticate_certificate_best_algo(
-                        &mut handle,
-                        &self.config.username,
-                        key,
-                        cert,
-                    )
-                    .await?
-                }
-                AuthMethod::KeyboardInteractive => {
-                    let Some(app) = app_handle else {
-                        return Err(SshError::AuthenticationFailed(
-                            "KeyboardInteractive requires an interactive UI context".to_string(),
+                    {
+                        info!("SSH authentication successful (password→KBI fallback)");
+                        return Ok(SshSession::new(
+                            handle,
+                            self.config.cols,
+                            self.config.rows,
+                            self.config.agent_forwarding,
+                            auth_banners,
+                            None,
                         ));
-                    };
-
-                    authenticate_keyboard_interactive(&mut handle, &self.config.username, app)
-                        .await?;
-                    client::AuthResult::Success
+                    }
                 }
             }
-        };
 
-        // Password-to-KBI fallback: if the server rejected password auth
-        // but advertises keyboard-interactive, retry with the same password
-        // via KBI (handles servers like serv00 that only support KBI).
-        if !authenticated.success() {
-            if let AuthMethod::Password { password } = &self.config.auth {
-                if try_password_as_kbi_fallback(
-                    &authenticated,
-                    &mut handle,
-                    &self.config.username,
-                    password,
-                    app_handle,
-                )
-                .await?
-                {
-                    info!("SSH authentication successful (password→KBI fallback)");
-                    return Ok(SshSession::new(
-                        handle,
-                        self.config.cols,
-                        self.config.rows,
-                        self.config.agent_forwarding,
-                        auth_banners,
-                    ));
+            // Multi-step auth chaining: if server returned partial_success with
+            // keyboard-interactive in remaining_methods, automatically run KBI flow
+            if !authenticated.success() {
+                if let Some(app) = app_handle {
+                    if try_kbi_auth_chain(&authenticated, &mut handle, &self.config.username, app)
+                        .await?
+                    {
+                        info!("SSH authentication successful (multi-step: primary + KBI)");
+                        return Ok(SshSession::new(
+                            handle,
+                            self.config.cols,
+                            self.config.rows,
+                            self.config.agent_forwarding,
+                            auth_banners,
+                            None,
+                        ));
+                    }
                 }
             }
+
+            ensure_auth_success(&authenticated, "Authentication rejected by server")?;
         }
-
-        // Multi-step auth chaining: if server returned partial_success with
-        // keyboard-interactive in remaining_methods, automatically run KBI flow
-        if !authenticated.success() {
-            if let Some(app) = app_handle {
-                if try_kbi_auth_chain(&authenticated, &mut handle, &self.config.username, app)
-                    .await?
-                {
-                    info!("SSH authentication successful (multi-step: primary + KBI)");
-                    return Ok(SshSession::new(
-                        handle,
-                        self.config.cols,
-                        self.config.rows,
-                        self.config.agent_forwarding,
-                        auth_banners,
-                    ));
-                }
-            }
-        }
-
-        ensure_auth_success(&authenticated, "Authentication rejected by server")?;
 
         info!("SSH authentication successful");
 
-        // Create session
+        // Create session — pass the ChildGuard so it lives as long as the session.
         Ok(SshSession::new(
             handle,
             self.config.cols,
             self.config.rows,
             self.config.agent_forwarding,
             auth_banners,
+            child_guard,
         ))
     }
 }

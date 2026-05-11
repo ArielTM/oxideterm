@@ -175,6 +175,11 @@ pub struct SshSession {
     rows: u32,
     agent_forwarding: bool,
     auth_banners: AuthBannerSink,
+    /// Owns the ProxyCommand child process (if any). The leading underscore
+    /// signals "held for lifetime/drop side-effect, not otherwise read".
+    /// `start()` moves the guard into the Handle Owner Task so the child is
+    /// killed when the task exits.
+    pub(crate) _child_guard: Option<crate::ssh::proxy_command::ChildGuard>,
 }
 
 impl SshSession {
@@ -184,6 +189,7 @@ impl SshSession {
         rows: u32,
         agent_forwarding: bool,
         auth_banners: AuthBannerSink,
+        child_guard: Option<crate::ssh::proxy_command::ChildGuard>,
     ) -> Self {
         Self {
             handle,
@@ -191,6 +197,7 @@ impl SshSession {
             rows,
             agent_forwarding,
             auth_banners,
+            _child_guard: child_guard,
         }
     }
 
