@@ -31,6 +31,42 @@ pub enum ExpandError {
     UnsafeAlias(String),
 }
 
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum SpecError {
+    #[error("ProxyCommand template is empty")]
+    Empty,
+    #[error("ProxyCommand is explicitly disabled (`none`)")]
+    Disabled,
+}
+
+impl ProxyCommandSpec {
+    /// Build a spec from a user template, normalizing OpenSSH's special
+    /// `none` value (case-insensitive) into `SpecError::Disabled` so the
+    /// caller treats it as "no proxy command at all".
+    pub fn from_template(
+        template: &str,
+        target_host: String,
+        target_port: u16,
+        target_user: String,
+        alias: Option<String>,
+    ) -> Result<Self, SpecError> {
+        let trimmed = template.trim();
+        if trimmed.is_empty() {
+            return Err(SpecError::Empty);
+        }
+        if trimmed.eq_ignore_ascii_case("none") {
+            return Err(SpecError::Disabled);
+        }
+        Ok(Self {
+            template: trimmed.to_string(),
+            target_host,
+            target_port,
+            target_user,
+            alias,
+        })
+    }
+}
+
 #[cfg(unix)]
 fn is_quotable_unix(value: &str) -> bool {
     !value.chars().any(|c| matches!(c, '\0' | '\r' | '\n'))
@@ -232,5 +268,44 @@ mod tests {
         s.target_host = "evil%PATH%".to_string();
         let err = expand_tokens(&s).unwrap_err();
         assert!(matches!(err, ExpandError::UnsafeHostname(_)));
+    }
+
+    #[test]
+    fn from_template_rejects_empty_string() {
+        let err = ProxyCommandSpec::from_template(
+            "", "example.com".to_string(), 22, "alice".to_string(), None,
+        )
+        .unwrap_err();
+        assert_eq!(err, SpecError::Empty);
+    }
+
+    #[test]
+    fn from_template_rejects_whitespace_only() {
+        let err = ProxyCommandSpec::from_template(
+            "   \t  ", "example.com".to_string(), 22, "alice".to_string(), None,
+        )
+        .unwrap_err();
+        assert_eq!(err, SpecError::Empty);
+    }
+
+    #[test]
+    fn from_template_rejects_none_case_insensitive() {
+        for word in ["none", "NONE", "None", "  None  "] {
+            let err = ProxyCommandSpec::from_template(
+                word, "example.com".to_string(), 22, "alice".to_string(), None,
+            )
+            .unwrap_err();
+            assert_eq!(err, SpecError::Disabled, "rejecting {:?}", word);
+        }
+    }
+
+    #[test]
+    fn from_template_accepts_valid_template() {
+        let spec = ProxyCommandSpec::from_template(
+            "ssh -W %h:%p bastion", "example.com".to_string(), 22, "alice".to_string(),
+            Some("prod".to_string()),
+        )
+        .unwrap();
+        assert_eq!(spec.template, "ssh -W %h:%p bastion");
     }
 }
