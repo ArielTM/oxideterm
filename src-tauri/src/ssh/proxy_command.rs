@@ -9,7 +9,59 @@
 //! See `docs/superpowers/specs/2026-05-11-proxycommand-design.md` for the
 //! full design, threat model, and rationale.
 
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
 use thiserror::Error;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::process::{ChildStdin, ChildStdout};
+
+/// `AsyncRead + AsyncWrite` over a spawned child's stdin/stdout.
+///
+/// Owned by `ProxyCommandConnection` (which also owns the `ChildGuard`
+/// that kills the process on drop).
+pub struct ProxyCommandStream {
+    stdout: ChildStdout,
+    stdin: ChildStdin,
+}
+
+impl ProxyCommandStream {
+    pub(crate) fn new(stdout: ChildStdout, stdin: ChildStdin) -> Self {
+        Self { stdout, stdin }
+    }
+}
+
+impl AsyncRead for ProxyCommandStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stdout).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for ProxyCommandStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.stdin).poll_write(cx, buf)
+    }
+    fn poll_flush(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stdin).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stdin).poll_shutdown(cx)
+    }
+}
 
 /// User-typed ProxyCommand template plus the runtime values to substitute.
 #[derive(Debug, Clone, PartialEq, Eq)]
