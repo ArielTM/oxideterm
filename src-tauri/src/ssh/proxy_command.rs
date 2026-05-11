@@ -503,6 +503,10 @@ where
     F: std::future::Future<Output = Result<Handle<ClientHandler>, SshError>>,
 {
     tokio::pin!(handshake_fut);
+    // SAFETY of expect: `ChildGuard::new` always sets `child: Some(_)`, and
+    // the only path that takes it is `ChildGuard::close().await`, which the
+    // caller must NOT invoke before the handshake completes. Adding an early
+    // `close()` to the connect flow would break this invariant.
     let child = guard.child.as_mut().expect("ChildGuard holds child during connect");
     tokio::select! {
         res = &mut handshake_fut => match res {
@@ -513,8 +517,9 @@ where
         },
         wait = child.wait() => {
             let code = wait.ok().and_then(|s| s.code());
-            // The stderr reader task has its own copy of the pipe; the tail
-            // may already be partially populated. Give it 100ms to drain.
+            // Heuristic: give the stderr reader task 100ms to drain its pipe
+            // before snapshotting. Under heavy load some output may be missed;
+            // a drain-until-EOF approach is deferred for v1.
             tokio::time::sleep(Duration::from_millis(100)).await;
             let tail = guard.stderr_tail.lock().snapshot();
             let escaped: String = tail.escape_default().take(512).collect();
@@ -661,6 +666,8 @@ where
     F: std::future::Future<Output = Result<Handle<ClientHandler>, SshError>>,
 {
     tokio::pin!(handshake_fut);
+    // Same invariant as the production helper above: `ChildGuard::new` set
+    // `child: Some(_)` and `close()` hasn't been called yet on this path.
     let child = guard.child.as_mut().expect("ChildGuard holds child during connect");
     tokio::select! {
         res = &mut handshake_fut => match res {
