@@ -32,17 +32,24 @@ pub enum ExpandError {
 }
 
 #[cfg(unix)]
-fn shell_quote(value: &str) -> Result<String, ExpandError> {
-    if value.chars().any(|c| matches!(c, '\0' | '\r' | '\n')) {
-        return Err(ExpandError::UnsafeHostname(value.to_string()));
-    }
+fn is_quotable_unix(value: &str) -> bool {
+    !value.chars().any(|c| matches!(c, '\0' | '\r' | '\n'))
+}
+
+#[cfg(unix)]
+fn quote_unix(value: &str) -> String {
     let escaped = value.replace('\'', "'\\''");
-    Ok(format!("'{}'", escaped))
+    format!("'{}'", escaped)
 }
 
 #[cfg(windows)]
-fn shell_quote(value: &str) -> Result<String, ExpandError> {
-    unreachable!("Windows shell_quote not yet implemented (Task 5)")
+fn is_quotable_windows(_value: &str) -> bool {
+    unreachable!("Task 5 implements Windows quoting")
+}
+
+#[cfg(windows)]
+fn quote_windows(_value: &str) -> String {
+    unreachable!("Task 5 implements Windows quoting")
 }
 
 /// Expand `%h %p %r %n %%` tokens in a ProxyCommand template.
@@ -50,16 +57,29 @@ fn shell_quote(value: &str) -> Result<String, ExpandError> {
 /// Substituted values are shell-quoted according to the platform
 /// (single-quotes on Unix, double-quotes on Windows).
 pub fn expand_tokens(spec: &ProxyCommandSpec) -> Result<String, ExpandError> {
-    let alias = spec.alias.as_deref().unwrap_or(spec.target_host.as_str());
-    let port = spec.target_port.to_string();
+    let alias_owned = spec.alias.clone().unwrap_or_else(|| spec.target_host.clone());
 
-    let host_q = shell_quote(&spec.target_host)
-        .map_err(|_| ExpandError::UnsafeHostname(spec.target_host.clone()))?;
-    let user_q = shell_quote(&spec.target_user)
-        .map_err(|_| ExpandError::UnsafeUsername(spec.target_user.clone()))?;
-    let alias_q = shell_quote(alias)
-        .map_err(|_| ExpandError::UnsafeAlias(alias.to_string()))?;
-    let port_q = shell_quote(&port).expect("port is numeric");
+    #[cfg(unix)]
+    let (quote_fn, is_safe_fn): (fn(&str) -> String, fn(&str) -> bool) =
+        (quote_unix, is_quotable_unix);
+    #[cfg(windows)]
+    let (quote_fn, is_safe_fn): (fn(&str) -> String, fn(&str) -> bool) =
+        (quote_windows, is_quotable_windows);
+
+    if !is_safe_fn(&spec.target_host) {
+        return Err(ExpandError::UnsafeHostname(spec.target_host.clone()));
+    }
+    if !is_safe_fn(&spec.target_user) {
+        return Err(ExpandError::UnsafeUsername(spec.target_user.clone()));
+    }
+    if !is_safe_fn(&alias_owned) {
+        return Err(ExpandError::UnsafeAlias(alias_owned));
+    }
+
+    let host_q = quote_fn(&spec.target_host);
+    let user_q = quote_fn(&spec.target_user);
+    let alias_q = quote_fn(&alias_owned);
+    let port_q = quote_fn(&spec.target_port.to_string());
 
     let mut out = String::with_capacity(spec.template.len());
     let mut chars = spec.template.chars().peekable();
@@ -162,5 +182,29 @@ mod tests {
     fn expand_tokens_quotes_safe_value_still_quoted() {
         let out = expand_tokens(&spec("%h")).unwrap();
         assert_eq!(out, "'example.com'");
+    }
+
+    #[test]
+    fn expand_tokens_rejects_unix_newline_in_hostname() {
+        let mut s = spec("ssh %h");
+        s.target_host = "foo\nbar".to_string();
+        let err = expand_tokens(&s).unwrap_err();
+        assert!(matches!(err, ExpandError::UnsafeHostname(ref v) if v == "foo\nbar"));
+    }
+
+    #[test]
+    fn expand_tokens_rejects_nul_in_username() {
+        let mut s = spec("ssh %r");
+        s.target_user = "user\0name".to_string();
+        let err = expand_tokens(&s).unwrap_err();
+        assert!(matches!(err, ExpandError::UnsafeUsername(ref v) if v == "user\0name"));
+    }
+
+    #[test]
+    fn expand_tokens_rejects_carriage_return_in_alias() {
+        let mut s = spec("ssh %n");
+        s.alias = Some("alias\rfoo".to_string());
+        let err = expand_tokens(&s).unwrap_err();
+        assert!(matches!(err, ExpandError::UnsafeAlias(ref v) if v == "alias\rfoo"));
     }
 }
