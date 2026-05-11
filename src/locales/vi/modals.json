@@ -459,6 +459,18 @@
       "connect_failed": "Kết nối thất bại",
       "save_failed": "Lưu kết nối thất bại"
     },
+    "proxy": {
+      "section_title": "Proxy",
+      "mode_direct": "Trực tiếp",
+      "mode_jump": "ProxyJump",
+      "mode_command": "ProxyCommand",
+      "command_placeholder": "ssh -W %h:%p bastion.example.com",
+      "command_tokens_help": "Token: %h tên máy chủ · %p cổng · %r tên đăng nhập · %n bí danh · %% % ký tự",
+      "command_security_warning": "Lệnh này chạy mỗi khi kết nối với quyền shell của bạn. Chỉ dán các lệnh bạn tin tưởng.",
+      "command_required": "ProxyCommand không được để trống ở chế độ này",
+      "diagnostic_proxy_command_failure": "ProxyCommand thất bại: {{detail}}",
+      "diagnostic_proxy_command_early_exit": "ProxyCommand thoát (mã {{code}}) trước khi bắt tay SSH. stderr: {{stderr}}"
+    },
     "settings": {
       "title": "Cài đặt",
       "description": "Cài đặt cấu hình ứng dụng.",

@@ -459,6 +459,18 @@
       "connect_failed": "Échec de la connexion",
       "save_failed": "Échec de l'enregistrement"
     },
+    "proxy": {
+      "section_title": "Proxy",
+      "mode_direct": "Direct",
+      "mode_jump": "ProxyJump",
+      "mode_command": "ProxyCommand",
+      "command_placeholder": "ssh -W %h:%p bastion.example.com",
+      "command_tokens_help": "Jetons : %h nom d'hôte · %p port · %r nom d'utilisateur · %n alias · %% % littéral",
+      "command_security_warning": "Cette commande s'exécute à chaque connexion avec les privilèges de votre shell. Ne collez que des commandes de confiance.",
+      "command_required": "ProxyCommand ne peut pas être vide dans ce mode",
+      "diagnostic_proxy_command_failure": "Échec de ProxyCommand : {{detail}}",
+      "diagnostic_proxy_command_early_exit": "ProxyCommand a quitté (code {{code}}) avant la négociation SSH. stderr : {{stderr}}"
+    },
     "settings": {
       "title": "Paramètres",
       "description": "Paramètres de configuration de l'application.",

@@ -459,6 +459,18 @@
       "connect_failed": "接続に失敗しました",
       "save_failed": "接続の保存に失敗しました"
     },
+    "proxy": {
+      "section_title": "プロキシ",
+      "mode_direct": "直接接続",
+      "mode_jump": "ProxyJump",
+      "mode_command": "ProxyCommand",
+      "command_placeholder": "ssh -W %h:%p bastion.example.com",
+      "command_tokens_help": "トークン：%h ホスト名 · %p ポート · %r ユーザー名 · %n エイリアス · %% リテラル %",
+      "command_security_warning": "このコマンドは接続のたびにシェル権限で実行されます。信頼できるコマンドのみ貼り付けてください。",
+      "command_required": "このモードでは ProxyCommand を空にできません",
+      "diagnostic_proxy_command_failure": "ProxyCommand が失敗しました：{{detail}}",
+      "diagnostic_proxy_command_early_exit": "ProxyCommand が SSH ハンドシェイク前に終了しました（コード {{code}}）。stderr：{{stderr}}"
+    },
     "settings": {
       "title": "設定",
       "description": "アプリケーション構成設定。",

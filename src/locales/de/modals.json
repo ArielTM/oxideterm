@@ -459,6 +459,18 @@
       "connect_failed": "Verbindung fehlgeschlagen",
       "save_failed": "Verbindung speichern fehlgeschlagen"
     },
+    "proxy": {
+      "section_title": "Proxy",
+      "mode_direct": "Direkt",
+      "mode_jump": "ProxyJump",
+      "mode_command": "ProxyCommand",
+      "command_placeholder": "ssh -W %h:%p bastion.example.com",
+      "command_tokens_help": "Token: %h Hostname · %p Port · %r Benutzername · %n Alias · %% Literal %",
+      "command_security_warning": "Dieser Befehl wird bei jeder Verbindung mit Ihren Shell-Rechten ausgeführt. Fügen Sie nur vertrauenswürdige Befehle ein.",
+      "command_required": "ProxyCommand darf in diesem Modus nicht leer sein",
+      "diagnostic_proxy_command_failure": "ProxyCommand fehlgeschlagen: {{detail}}",
+      "diagnostic_proxy_command_early_exit": "ProxyCommand wurde (Code {{code}}) vor dem SSH-Handshake beendet. stderr: {{stderr}}"
+    },
     "settings": {
       "title": "Einstellungen",
       "description": "Anwendungskonfigurationseinstellungen.",

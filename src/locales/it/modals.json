@@ -459,6 +459,18 @@
       "connect_failed": "Connessione fallita",
       "save_failed": "Salvataggio connessione fallito"
     },
+    "proxy": {
+      "section_title": "Proxy",
+      "mode_direct": "Diretto",
+      "mode_jump": "ProxyJump",
+      "mode_command": "ProxyCommand",
+      "command_placeholder": "ssh -W %h:%p bastion.example.com",
+      "command_tokens_help": "Token: %h hostname · %p porta · %r username · %n alias · %% % letterale",
+      "command_security_warning": "Questo comando viene eseguito ad ogni connessione con i privilegi della tua shell. Incolla solo comandi di cui ti fidi.",
+      "command_required": "ProxyCommand non può essere vuoto in questa modalità",
+      "diagnostic_proxy_command_failure": "ProxyCommand fallito: {{detail}}",
+      "diagnostic_proxy_command_early_exit": "ProxyCommand è uscito (codice {{code}}) prima dell'handshake SSH. stderr: {{stderr}}"
+    },
     "settings": {
       "title": "Impostazioni",
       "description": "Impostazioni di configurazione dell'applicazione.",

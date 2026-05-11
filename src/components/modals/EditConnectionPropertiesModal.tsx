@@ -426,7 +426,6 @@ export const EditConnectionPropertiesModal = ({
 
           {/* Proxy mode */}
           <div className="grid gap-2">
-            {/* TODO(i18n): Task 27 mirrors these to all 12 locales */}
             <Label>{t('modals.proxy.section_title')}</Label>
             <div role="radiogroup" aria-label={t('modals.proxy.section_title')} className="flex gap-4">
               <label className="flex items-center gap-2 cursor-pointer">
@@ -469,7 +468,6 @@ export const EditConnectionPropertiesModal = ({
 
             {proxyMode === 'command' && (
               <div className="space-y-2 pt-1">
-                {/* TODO(i18n): Task 27 mirrors these to all 12 locales */}
                 <textarea
                   value={proxyCommand}
                   onChange={(e) => setProxyCommand(e.target.value)}

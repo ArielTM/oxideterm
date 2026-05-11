@@ -1100,7 +1100,6 @@ export const NewConnectionModal = () => {
           </div>
 
           <div className="border-t border-theme-border rounded-lg p-4">
-            {/* TODO(i18n): Task 27 mirrors these to all 12 locales */}
             <div className="text-lg font-semibold mb-3">{t('modals.proxy.section_title')}</div>
 
             {/* Proxy mode radio group */}
@@ -1250,7 +1249,6 @@ export const NewConnectionModal = () => {
             {/* ProxyCommand pane */}
             {proxyMode === 'command' && (
               <div className="space-y-3">
-                {/* TODO(i18n): Task 27 mirrors these to all 12 locales */}
                 <textarea
                   value={proxyCommand}
                   onChange={(e) => setProxyCommand(e.target.value)}

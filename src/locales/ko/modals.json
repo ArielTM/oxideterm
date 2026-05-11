@@ -459,6 +459,18 @@
       "connect_failed": "연결 실패",
       "save_failed": "연결 저장 실패"
     },
+    "proxy": {
+      "section_title": "프록시",
+      "mode_direct": "직접 연결",
+      "mode_jump": "ProxyJump",
+      "mode_command": "ProxyCommand",
+      "command_placeholder": "ssh -W %h:%p bastion.example.com",
+      "command_tokens_help": "토큰: %h 호스트명 · %p 포트 · %r 사용자명 · %n 별칭 · %% 리터럴 %",
+      "command_security_warning": "이 명령은 연결할 때마다 셸 권한으로 실행됩니다. 신뢰할 수 있는 명령만 붙여넣으세요.",
+      "command_required": "이 모드에서는 ProxyCommand를 비워 둘 수 없습니다",
+      "diagnostic_proxy_command_failure": "ProxyCommand 실패: {{detail}}",
+      "diagnostic_proxy_command_early_exit": "ProxyCommand가 SSH 핸드셰이크 전에 종료되었습니다(코드 {{code}}). stderr: {{stderr}}"
+    },
     "settings": {
       "title": "설정",
       "description": "애플리케이션 구성 설정.",

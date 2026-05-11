@@ -459,6 +459,18 @@
       "connect_failed": "連線失敗",
       "save_failed": "儲存連線失敗"
     },
+    "proxy": {
+      "section_title": "代理",
+      "mode_direct": "直連",
+      "mode_jump": "ProxyJump",
+      "mode_command": "ProxyCommand",
+      "command_placeholder": "ssh -W %h:%p bastion.example.com",
+      "command_tokens_help": "代入符號：%h 主機 · %p 連接埠 · %r 使用者名稱 · %n 別名 · %% 字面 %",
+      "command_security_warning": "此命令將在每次連線時以您的 shell 權限執行。請僅貼上您信任的命令。",
+      "command_required": "在此模式下 ProxyCommand 不可為空",
+      "diagnostic_proxy_command_failure": "ProxyCommand 失敗：{{detail}}",
+      "diagnostic_proxy_command_early_exit": "ProxyCommand 在 SSH 交握前結束（代碼 {{code}}）。stderr：{{stderr}}"
+    },
     "settings": {
       "title": "設定",
       "description": "應用程式設定。",
