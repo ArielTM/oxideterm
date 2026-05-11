@@ -83,6 +83,11 @@ pub struct ConnectionOptions {
     /// Command to run once after an interactive shell is opened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub post_connect_command: Option<String>,
+
+    /// ProxyCommand template (with %h %p %r %n %% placeholders).
+    /// Mutually exclusive with `proxy_chain` at higher layers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_command: Option<String>,
 }
 
 /// A saved connection configuration
@@ -793,5 +798,28 @@ mod tests {
         assert!(!opts.compression);
         assert!(opts.jump_host.is_none());
         assert!(opts.term_type.is_none());
+    }
+
+    #[test]
+    fn connection_options_proxy_command_round_trips() {
+        let opts = ConnectionOptions {
+            keep_alive_interval: 0,
+            compression: false,
+            jump_host: None,
+            term_type: None,
+            agent_forwarding: false,
+            post_connect_command: None,
+            proxy_command: Some("ssh -W %h:%p bastion".to_string()),
+        };
+        let json = serde_json::to_string(&opts).unwrap();
+        let back: ConnectionOptions = serde_json::from_str(&json).unwrap();
+        assert_eq!(opts.proxy_command, back.proxy_command);
+    }
+
+    #[test]
+    fn connection_options_proxy_command_absent_does_not_serialize() {
+        let opts = ConnectionOptions::default();
+        let json = serde_json::to_string(&opts).unwrap();
+        assert!(!json.contains("proxy_command"));
     }
 }
