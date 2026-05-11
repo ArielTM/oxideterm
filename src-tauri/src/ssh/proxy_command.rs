@@ -10,11 +10,15 @@
 //! full design, threat model, and rationale.
 
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
+use parking_lot::Mutex;
 use thiserror::Error;
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::process::{ChildStdin, ChildStdout};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
+use tokio::process::{Child, ChildStdin, ChildStdout};
+use tracing::{debug, info, warn};
 
 /// `AsyncRead + AsyncWrite` over a spawned child's stdin/stdout.
 ///
@@ -60,6 +64,122 @@ impl AsyncWrite for ProxyCommandStream {
         cx: &mut Context<'_>,
     ) -> Poll<std::io::Result<()>> {
         Pin::new(&mut self.stdin).poll_shutdown(cx)
+    }
+}
+
+/// Last-N-bytes ring buffer for stderr capture.
+const STDERR_TAIL_LIMIT: usize = 4096;
+
+#[derive(Debug, Default)]
+pub(crate) struct StderrTail {
+    buf: Vec<u8>,
+}
+impl StderrTail {
+    fn push_chunk(&mut self, chunk: &[u8]) {
+        if chunk.len() >= STDERR_TAIL_LIMIT {
+            self.buf.clear();
+            self.buf.extend_from_slice(&chunk[chunk.len() - STDERR_TAIL_LIMIT..]);
+            return;
+        }
+        let overflow = (self.buf.len() + chunk.len()).saturating_sub(STDERR_TAIL_LIMIT);
+        if overflow > 0 {
+            self.buf.drain(0..overflow);
+        }
+        self.buf.extend_from_slice(chunk);
+    }
+    pub(crate) fn snapshot(&self) -> String {
+        String::from_utf8_lossy(&self.buf).to_string()
+    }
+}
+
+/// Owns the spawned child and the stderr-reader task.
+///
+/// `Drop` issues a synchronous `start_kill()` (best-effort SIGKILL on Unix,
+/// `TerminateProcess` on Windows). For graceful teardown, callers should
+/// invoke `close().await` before dropping.
+pub struct ChildGuard {
+    child: Option<Child>,
+    stderr_task: Option<tokio::task::JoinHandle<()>>,
+    pub(crate) stderr_tail: Arc<Mutex<StderrTail>>,
+}
+
+impl ChildGuard {
+    pub(crate) fn new(
+        mut child: Child,
+        stderr_tail: Arc<Mutex<StderrTail>>,
+    ) -> Self {
+        let stderr_task = child.stderr.take().map(|mut stderr| {
+            let tail = stderr_tail.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 1024];
+                loop {
+                    match stderr.read(&mut buf).await {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            let chunk = &buf[..n];
+                            tail.lock().push_chunk(chunk);
+                            // Log each line at info with session-id span elsewhere.
+                            if let Ok(s) = std::str::from_utf8(chunk) {
+                                for line in s.lines() {
+                                    if !line.is_empty() {
+                                        info!(target: "proxy_command::stderr", "{}", line);
+                                    }
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            debug!("proxy_command stderr read error: {}", e);
+                            break;
+                        }
+                    }
+                }
+            })
+        });
+        Self {
+            child: Some(child),
+            stderr_task,
+            stderr_tail,
+        }
+    }
+
+    /// Graceful close: close stdin (signals EOF), wait up to 2 s, then kill.
+    pub async fn close(&mut self) {
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        // Close stdin so the child sees EOF.
+        drop(child.stdin.take());
+        let wait = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+        match wait {
+            Ok(Ok(status)) => {
+                debug!("proxy_command exited cleanly: {}", status);
+            }
+            Ok(Err(e)) => {
+                warn!("proxy_command wait errored: {}", e);
+            }
+            Err(_) => {
+                warn!("proxy_command did not exit within 2s; killing");
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+            }
+        }
+        if let Some(handle) = self.stderr_task.take() {
+            handle.abort();
+        }
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            // Synchronous best-effort kill. The actual `wait()` is left to
+            // the kernel; we cannot await inside `Drop`. The stderr reader
+            // task ends naturally once the pipe closes.
+            let _ = child.start_kill();
+        }
+        if let Some(handle) = self.stderr_task.take() {
+            handle.abort();
+        }
     }
 }
 
