@@ -526,6 +526,168 @@ where
     }
 }
 
+#[derive(Debug)]
+pub enum ProxyCommandConnectError {
+    Spawn { source: std::io::Error },
+    EarlyExit { code: Option<i32>, stderr_tail: String },
+    Handshake { source: SshError },
+    HostKey { source: SshError },
+    Auth { source: SshError },
+}
+
+impl std::fmt::Display for ProxyCommandConnectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Spawn { source } => write!(f, "spawn failed: {}", source),
+            Self::EarlyExit { code, stderr_tail } => {
+                write!(f, "proxy exited (code {:?}) before handshake: {}", code, stderr_tail)
+            }
+            Self::Handshake { source } => write!(f, "handshake: {}", source),
+            Self::HostKey { source } => write!(f, "host key: {}", source),
+            Self::Auth { source } => write!(f, "auth: {}", source),
+        }
+    }
+}
+impl std::error::Error for ProxyCommandConnectError {}
+
+pub async fn connect_via_proxy_command_for_test(
+    spec: &ProxyCommandSpec,
+    target_auth: &AuthMethod,
+    timeout_secs: u64,
+) -> Result<ProxyCommandConnection, ProxyCommandConnectError> {
+    let expanded = expand_tokens(spec).map_err(|e| ProxyCommandConnectError::Spawn {
+        source: std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string()),
+    })?;
+
+    let (stream, mut guard) =
+        spawn_proxy_command(&expanded).map_err(|e| match e {
+            SshError::ConnectionFailed(msg) => ProxyCommandConnectError::Spawn {
+                source: std::io::Error::new(std::io::ErrorKind::Other, msg),
+            },
+            other => ProxyCommandConnectError::Spawn {
+                source: std::io::Error::new(std::io::ErrorKind::Other, other.to_string()),
+            },
+        })?;
+
+    let ssh_config = Arc::new(build_client_config());
+    let handler = ClientHandler::with_trust(
+        spec.target_host.clone(),
+        spec.target_port,
+        true,  // strict during test — we want to surface host-key issues
+        None,
+        false,
+        None,
+    );
+
+    let handshake = client::connect_stream(ssh_config, stream, handler);
+    let mut handle = match tokio::time::timeout(
+        Duration::from_secs(timeout_secs),
+        race_handshake_with_child_exit_test(handshake, &mut guard),
+    )
+    .await
+    {
+        Ok(Ok(h)) => h,
+        Ok(Err(e)) => return Err(e),
+        Err(_) => {
+            return Err(ProxyCommandConnectError::Handshake {
+                source: SshError::Timeout(format!(
+                    "ProxyCommand test connection to {}:{} timed out",
+                    spec.target_host, spec.target_port
+                )),
+            });
+        }
+    };
+
+    let scope = format!("Test SSH auth via ProxyCommand to {}:{}", spec.target_host, spec.target_port);
+    let authenticated = if let Some(result) =
+        try_none_auth_probe(&mut handle, &spec.target_user, &scope).await
+    {
+        result
+    } else {
+        match target_auth {
+            AuthMethod::Password { password } => authenticate_password(
+                &mut handle, &spec.target_user, password,
+                DEFAULT_AUTH_TIMEOUT_SECS,
+                "Password auth via ProxyCommand timed out",
+                "Password auth via ProxyCommand timed out (retry)",
+                "Password auth via ProxyCommand (test)",
+            )
+            .await
+            .map_err(|e| ProxyCommandConnectError::Auth { source: e })?,
+            AuthMethod::Key { key_path, passphrase } => {
+                let key = load_private_key_material(key_path, passphrase.as_ref().map(|p| p.as_str()))
+                    .map_err(|e| ProxyCommandConnectError::Auth { source: e })?;
+                authenticate_publickey_best_algo(&mut handle, &spec.target_user, key)
+                    .await
+                    .map_err(|e| ProxyCommandConnectError::Auth { source: e })?
+            }
+            AuthMethod::Agent => {
+                let mut agent = crate::ssh::agent::SshAgentClient::connect()
+                    .await
+                    .map_err(|e| ProxyCommandConnectError::Auth { source: e })?;
+                agent.authenticate(&mut handle, spec.target_user.clone())
+                    .await
+                    .map_err(|e| ProxyCommandConnectError::Auth { source: e })?;
+                client::AuthResult::Success
+            }
+            AuthMethod::Certificate { key_path, cert_path, passphrase } => {
+                let (key, cert) = load_certificate_auth_material(
+                    key_path, cert_path, passphrase.as_ref().map(|p| p.as_str()))
+                    .map_err(|e| ProxyCommandConnectError::Auth { source: e })?;
+                authenticate_certificate_best_algo(&mut handle, &spec.target_user, key, cert)
+                    .await
+                    .map_err(|e| ProxyCommandConnectError::Auth { source: e })?
+            }
+            AuthMethod::KeyboardInteractive => {
+                return Err(ProxyCommandConnectError::Auth {
+                    source: SshError::AuthenticationFailed(
+                        "KeyboardInteractive not supported with ProxyCommand".to_string(),
+                    ),
+                });
+            }
+        }
+    };
+    ensure_auth_success(&authenticated, "Authentication via ProxyCommand rejected")
+        .map_err(|e| ProxyCommandConnectError::Auth { source: e })?;
+
+    Ok(ProxyCommandConnection { target_handle: handle, _child_guard: guard })
+}
+
+async fn race_handshake_with_child_exit_test<F>(
+    handshake_fut: F,
+    guard: &mut ChildGuard,
+) -> Result<Handle<ClientHandler>, ProxyCommandConnectError>
+where
+    F: std::future::Future<Output = Result<Handle<ClientHandler>, SshError>>,
+{
+    tokio::pin!(handshake_fut);
+    let child = guard.child.as_mut().expect("ChildGuard holds child during connect");
+    tokio::select! {
+        res = &mut handshake_fut => match res {
+            Ok(h) => Ok(h),
+            Err(e) => {
+                let msg = e.to_string();
+                // russh's host-key rejection arrives as a protocol error.
+                if msg.to_lowercase().contains("host key") {
+                    Err(ProxyCommandConnectError::HostKey {
+                        source: SshError::ProtocolError(msg),
+                    })
+                } else {
+                    Err(ProxyCommandConnectError::Handshake {
+                        source: SshError::ProtocolError(msg),
+                    })
+                }
+            }
+        },
+        wait = child.wait() => {
+            let code = wait.ok().and_then(|s| s.code());
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let stderr_tail = guard.stderr_tail.lock().snapshot();
+            Err(ProxyCommandConnectError::EarlyExit { code, stderr_tail })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
