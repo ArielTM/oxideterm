@@ -321,6 +321,7 @@ export type SavedConnectionForConnect = {
   name: string;
   agent_forwarding: boolean;
   post_connect_command?: string | null;
+  proxy_command?: string | null;
   proxy_chain: SavedConnectionProxyHopForConnect[];
 };
 

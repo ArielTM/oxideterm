@@ -3106,6 +3106,7 @@ pub struct SavedConnectionForConnect {
     pub name: String,
     pub agent_forwarding: bool,
     pub post_connect_command: Option<String>,
+    pub proxy_command: Option<String>,
     pub proxy_chain: Vec<ProxyHopForConnect>,
 }
 
@@ -3170,6 +3171,7 @@ pub async fn get_saved_connection_for_connect(
         name: conn.name.clone(),
         agent_forwarding: conn.options.agent_forwarding,
         post_connect_command: conn.options.post_connect_command.clone(),
+        proxy_command: conn.options.proxy_command.clone(),
         proxy_chain,
     })
 }

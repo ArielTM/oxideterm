@@ -66,6 +66,7 @@ type ConnectFormRequest = {
   keyPath?: string;
   certPath?: string;
   passphrase?: string;
+  proxyCommand?: string;
   agentForwarding?: boolean;
   postConnectCommand?: string;
 };
@@ -438,6 +439,7 @@ export const NewConnectionModal = () => {
         passphrase: (authType === 'key' || authType === 'default_key' || authType === 'certificate') && passphrase ? passphrase : undefined,
         agentForwarding,
         postConnectCommand,
+        proxyCommand: proxyMode === 'command' && proxyCommand.trim() ? proxyCommand.trim() : undefined,
       };
 
       if (proxyMode === 'jump' && proxyServers.length > 0) {
