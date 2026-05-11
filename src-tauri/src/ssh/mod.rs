@@ -60,6 +60,10 @@ pub use proxy::{
     ProxyConnectOperation, ProxyConnection, ProxyHop, connect_via_proxy,
     connect_via_proxy_for_test, connect_via_single_hop,
 };
+pub use proxy_command::{
+    ProxyCommandConnectError, ProxyCommandSpec, SpecError as ProxyCommandSpecError,
+    connect_via_proxy_command_for_test,
+};
 pub use session::{
     DEFAULT_PTY_MODES, ExtendedSessionHandle, SessionCommand, SessionHandle, SshSession,
 };

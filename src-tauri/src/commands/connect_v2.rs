@@ -33,9 +33,10 @@ use crate::session::{
 };
 use crate::sftp::session::SftpRegistry;
 use crate::ssh::{
-    ProxyChain, ProxyConnectEndpoint, ProxyConnectEndpointKind, ProxyConnectError,
-    ProxyConnectOperation, ProxyHop, SshClient, SshConfig, SshConnectionRegistry, SshError,
-    connect_via_proxy_for_test,
+    ProxyChain, ProxyCommandConnectError, ProxyCommandSpec, ProxyCommandSpecError,
+    ProxyConnectEndpoint, ProxyConnectEndpointKind, ProxyConnectError, ProxyConnectOperation,
+    ProxyHop, SshClient, SshConfig, SshConnectionRegistry, SshError,
+    connect_via_proxy_command_for_test, connect_via_proxy_for_test,
 };
 use zeroize::Zeroizing;
 
@@ -53,6 +54,8 @@ pub struct ConnectRequest {
     pub rows: u32,
     pub name: Option<String>,
     pub proxy_chain: Option<Vec<ProxyChainRequest>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_command: Option<String>,
     #[serde(default)]
     pub trust_host_key: Option<bool>,
     #[serde(default)]
@@ -867,6 +870,28 @@ fn build_proxy_failure_diagnostic(
     }
 }
 
+fn build_proxy_command_spec(req: &ConnectRequest) -> Result<Option<ProxyCommandSpec>, String> {
+    let Some(template) = req
+        .proxy_command
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(None);
+    };
+    match ProxyCommandSpec::from_template(
+        template,
+        req.host.clone(),
+        req.port,
+        req.username.clone(),
+        req.name.clone(),
+    ) {
+        Ok(spec) => Ok(Some(spec)),
+        Err(ProxyCommandSpecError::Disabled) => Ok(None),
+        Err(e) => Err(format!("{}", e)),
+    }
+}
+
 fn build_proxy_chain(requests: &[ProxyChainRequest]) -> Result<ProxyChain, (usize, String)> {
     let mut chain = ProxyChain::new();
 
@@ -1167,6 +1192,7 @@ mod tests {
                     auth: AuthRequest::Agent,
                 },
             ]),
+            proxy_command: None,
             trust_host_key: None,
             expected_host_key_fingerprint: None,
         };
@@ -1222,6 +1248,7 @@ mod tests {
                 username: "jump1".to_string(),
                 auth: AuthRequest::Agent,
             }]),
+            proxy_command: None,
             trust_host_key: None,
             expected_host_key_fingerprint: None,
         };
@@ -1259,5 +1286,42 @@ mod tests {
         );
         let location = diagnostic.location.expect("missing location");
         assert!(matches!(location.kind, TestConnectionLocationKind::Target));
+    }
+
+    #[test]
+    fn build_proxy_command_spec_from_request_succeeds() {
+        let req = ConnectRequest {
+            host: "h".to_string(),
+            port: 22,
+            username: "u".to_string(),
+            auth: AuthRequest::Agent,
+            cols: default_cols(),
+            rows: default_rows(),
+            name: Some("alias".to_string()),
+            proxy_chain: None,
+            proxy_command: Some("ssh -W %h:%p b".to_string()),
+            trust_host_key: None,
+            expected_host_key_fingerprint: None,
+        };
+        let spec = build_proxy_command_spec(&req).unwrap().unwrap();
+        assert_eq!(spec.template, "ssh -W %h:%p b");
+    }
+
+    #[test]
+    fn build_proxy_command_spec_treats_none_as_no_proxy() {
+        let req = ConnectRequest {
+            host: "h".to_string(),
+            port: 22,
+            username: "u".to_string(),
+            auth: AuthRequest::Agent,
+            cols: default_cols(),
+            rows: default_rows(),
+            name: None,
+            proxy_chain: None,
+            proxy_command: Some("none".to_string()),
+            trust_host_key: None,
+            expected_host_key_fingerprint: None,
+        };
+        assert!(build_proxy_command_spec(&req).unwrap().is_none());
     }
 }
