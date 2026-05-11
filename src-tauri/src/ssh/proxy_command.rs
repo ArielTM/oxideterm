@@ -10,6 +10,7 @@
 //! full design, threat model, and rationale.
 
 use std::pin::Pin;
+use std::process::Stdio;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -17,8 +18,10 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
-use tokio::process::{Child, ChildStdin, ChildStdout};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tracing::{debug, info, warn};
+
+use super::error::SshError;
 
 /// `AsyncRead + AsyncWrite` over a spawned child's stdin/stdout.
 ///
@@ -311,6 +314,47 @@ pub fn expand_tokens(spec: &ProxyCommandSpec) -> Result<String, ExpandError> {
         }
     }
     Ok(out)
+}
+
+/// Spawn the expanded ProxyCommand string under the system shell, returning
+/// the stream + a `ChildGuard` that owns lifecycle.
+///
+/// On Unix: `/bin/sh -c <expanded>`.
+/// On Windows: `cmd.exe /C <expanded>`.
+pub fn spawn_proxy_command(expanded: &str) -> Result<(ProxyCommandStream, ChildGuard), SshError> {
+    info!(target: "proxy_command", "spawning ProxyCommand");
+    debug!(target: "proxy_command", expanded = %expanded, "expanded template");
+
+    #[cfg(unix)]
+    let (program, flag) = ("/bin/sh", "-c");
+    #[cfg(windows)]
+    let (program, flag) = ("cmd.exe", "/C");
+
+    let mut cmd = Command::new(program);
+    cmd.arg(flag)
+        .arg(expanded)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| SshError::ConnectionFailed(format!("ProxyCommand failed to start: {}", e)))?;
+
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| SshError::ConnectionFailed("ProxyCommand: stdin not piped".to_string()))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| SshError::ConnectionFailed("ProxyCommand: stdout not piped".to_string()))?;
+
+    let stderr_tail = Arc::new(Mutex::new(StderrTail::default()));
+    let guard = ChildGuard::new(child, stderr_tail);
+    let stream = ProxyCommandStream::new(stdout, stdin);
+    Ok((stream, guard))
 }
 
 #[cfg(test)]
