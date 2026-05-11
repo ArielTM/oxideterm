@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, test } from 'vitest';
 
 import {
+  assertSingleProxyMode,
   buildSavedConnectionTestRequest,
   buildTestConnectionRequest,
   requiresSavedConnectionPasswordPrompt,
@@ -192,5 +193,37 @@ describe('testConnectionRequest helpers', () => {
       authType: 'certificate',
       keyPath: '/tmp/id_ed25519',
     })).toThrow('Certificate path is required for certificate authentication');
+  });
+});
+
+describe('assertSingleProxyMode', () => {
+  test('accepts neither', () => {
+    expect(() => assertSingleProxyMode({})).not.toThrow();
+  });
+  test('accepts only proxy_chain', () => {
+    expect(() =>
+      assertSingleProxyMode({ proxy_chain: [{ host: 'j' }] }),
+    ).not.toThrow();
+  });
+  test('accepts only proxy_command', () => {
+    expect(() =>
+      assertSingleProxyMode({ proxy_command: 'ssh -W %h:%p b' }),
+    ).not.toThrow();
+  });
+  test('rejects both set', () => {
+    expect(() =>
+      assertSingleProxyMode({
+        proxy_chain: [{ host: 'j' }],
+        proxy_command: 'ssh -W %h:%p b',
+      }),
+    ).toThrow(/mutually exclusive/);
+  });
+  test('treats empty string proxy_command as absent', () => {
+    expect(() =>
+      assertSingleProxyMode({
+        proxy_chain: [{ host: 'j' }],
+        proxy_command: '   ',
+      }),
+    ).not.toThrow();
   });
 });

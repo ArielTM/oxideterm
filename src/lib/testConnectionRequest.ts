@@ -121,6 +121,20 @@ function normalizeProxyHopInput(
   };
 }
 
+/**
+ * Validates that a ConnectRequest does not simultaneously carry both
+ * `proxy_chain` (non-empty) and `proxy_command` (non-empty). The UI and
+ * backend both enforce this; this helper is defense in depth for any
+ * future code path that constructs a ConnectRequest.
+ */
+export function assertSingleProxyMode(req: { proxy_chain?: unknown[]; proxy_command?: string }): void {
+  const hasChain = Array.isArray(req.proxy_chain) && req.proxy_chain.length > 0;
+  const hasCommand = typeof req.proxy_command === 'string' && req.proxy_command.trim().length > 0;
+  if (hasChain && hasCommand) {
+    throw new Error('proxy_chain and proxy_command are mutually exclusive');
+  }
+}
+
 export function requiresSavedConnectionPasswordPrompt(
   connection: Pick<SavedConnectionForConnect, 'auth_type' | 'password'>,
 ): boolean {
