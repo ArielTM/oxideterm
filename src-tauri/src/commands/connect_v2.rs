@@ -446,6 +446,7 @@ pub enum TestConnectionCategory {
     Agent,
     Protocol,
     Unknown,
+    ProxyCommandFailure,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -453,6 +454,7 @@ pub enum TestConnectionCategory {
 pub enum TestConnectionLocationKind {
     JumpHost,
     Target,
+    ProxyCommand,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -525,6 +527,12 @@ fn format_location(location: &TestConnectionLocation) -> String {
         TestConnectionLocationKind::Target => {
             format!(
                 "target {}@{}:{}",
+                location.username, location.host, location.port
+            )
+        }
+        TestConnectionLocationKind::ProxyCommand => {
+            format!(
+                "proxy command for {}@{}:{}",
                 location.username, location.host, location.port
             )
         }
@@ -723,6 +731,7 @@ fn proxy_failure_summary(
                 "Tunnel from jump host {} to the target failed",
                 location.via_hop_index.unwrap_or_default(),
             ),
+            TestConnectionLocationKind::ProxyCommand => "ProxyCommand tunnel failed".to_string(),
         };
     }
 
@@ -795,6 +804,7 @@ fn proxy_failure_summary(
             },
             TestConnectionPhase::Complete => "Connection test succeeded".to_string(),
         },
+        TestConnectionLocationKind::ProxyCommand => "ProxyCommand connection failed".to_string(),
     }
 }
 
@@ -868,6 +878,59 @@ fn build_proxy_failure_diagnostic(
             }
         }
     }
+}
+
+fn proxy_command_location(req: &ConnectRequest) -> TestConnectionLocation {
+    TestConnectionLocation {
+        kind: TestConnectionLocationKind::ProxyCommand,
+        host: req.host.clone(),
+        port: req.port,
+        username: req.username.clone(),
+        hop_index: None,
+        total_hops: None,
+        via_hop_index: None,
+    }
+}
+
+fn build_proxy_command_failure_response(
+    elapsed_ms: u64,
+    request: &ConnectRequest,
+    error: ProxyCommandConnectError,
+) -> TestConnectionResponse {
+    let location = Some(proxy_command_location(request));
+    let (phase, category, summary, detail) = match error {
+        ProxyCommandConnectError::Spawn { source } => (
+            TestConnectionPhase::Preparation,
+            TestConnectionCategory::ProxyCommandFailure,
+            "ProxyCommand failed to start".to_string(),
+            source.to_string(),
+        ),
+        ProxyCommandConnectError::EarlyExit { code, stderr_tail } => (
+            TestConnectionPhase::Preparation,
+            TestConnectionCategory::ProxyCommandFailure,
+            format!("ProxyCommand exited (code {:?}) before SSH handshake", code),
+            stderr_tail,
+        ),
+        ProxyCommandConnectError::Handshake { source } => (
+            TestConnectionPhase::Transport,
+            TestConnectionCategory::Unknown,
+            "SSH handshake over ProxyCommand failed".to_string(),
+            source.to_string(),
+        ),
+        ProxyCommandConnectError::HostKey { source } => (
+            TestConnectionPhase::HostKeyVerification,
+            TestConnectionCategory::Unknown,
+            "Host key verification failed over ProxyCommand".to_string(),
+            source.to_string(),
+        ),
+        ProxyCommandConnectError::Auth { source } => (
+            TestConnectionPhase::Authentication,
+            TestConnectionCategory::Unknown,
+            "Authentication via ProxyCommand failed".to_string(),
+            source.to_string(),
+        ),
+    };
+    build_failed_test_connection_response(elapsed_ms, phase, category, summary, detail, location)
 }
 
 fn build_proxy_command_spec(req: &ConnectRequest) -> Result<Option<ProxyCommandSpec>, String> {
@@ -944,7 +1007,44 @@ pub async fn test_connection(request: ConnectRequest) -> Result<TestConnectionRe
         }
     };
 
-    let response = if let Some(proxy_chain_requests) = request
+    let proxy_command_spec = match build_proxy_command_spec(&request) {
+        Ok(spec) => spec,
+        Err(message) => {
+            return Ok(build_failed_test_connection_response(
+                start.elapsed().as_millis() as u64,
+                TestConnectionPhase::Preparation,
+                TestConnectionCategory::ProxyCommandFailure,
+                "ProxyCommand configuration error",
+                message,
+                Some(proxy_command_location(&request)),
+            ));
+        }
+    };
+
+    let response = if let Some(spec) = proxy_command_spec.as_ref() {
+        // Validate mutual exclusivity
+        if request
+            .proxy_chain
+            .as_deref()
+            .map_or(false, |c| !c.is_empty())
+        {
+            return Err("proxy_command and proxy_chain are mutually exclusive".to_string());
+        }
+        match connect_via_proxy_command_for_test(spec, &auth, 30).await {
+            Ok(connection) => {
+                drop(connection);
+                build_success_test_connection_response(
+                    start.elapsed().as_millis() as u64,
+                    Some(proxy_command_location(&request)),
+                )
+            }
+            Err(error) => build_proxy_command_failure_response(
+                start.elapsed().as_millis() as u64,
+                &request,
+                error,
+            ),
+        }
+    } else if let Some(proxy_chain_requests) = request
         .proxy_chain
         .as_ref()
         .filter(|chain| !chain.is_empty())
@@ -1286,6 +1386,46 @@ mod tests {
         );
         let location = diagnostic.location.expect("missing location");
         assert!(matches!(location.kind, TestConnectionLocationKind::Target));
+    }
+
+    #[tokio::test]
+    async fn test_connection_dispatches_to_proxy_command_path_when_set() {
+        let req = ConnectRequest {
+            host: "127.0.0.1".to_string(),
+            port: 1,
+            username: "u".to_string(),
+            auth: AuthRequest::Agent,
+            cols: default_cols(),
+            rows: default_rows(),
+            name: None,
+            proxy_chain: None,
+            // Use a command that will fail to start (Spawn error -> ProxyCommandFailure)
+            proxy_command: Some("/definitely/not/a/binary %h %p".to_string()),
+            trust_host_key: None,
+            expected_host_key_fingerprint: None,
+        };
+        let resp = test_connection(req).await.unwrap();
+        assert!(!resp.success, "connection should fail");
+        // The location must show we entered the ProxyCommand dispatch path
+        assert!(
+            matches!(
+                resp.diagnostic.location.as_ref().map(|l| &l.kind),
+                Some(TestConnectionLocationKind::ProxyCommand)
+            ),
+            "location kind must be ProxyCommand, got {:?}",
+            resp.diagnostic.location.as_ref().map(|l| &l.kind)
+        );
+        // The category is ProxyCommandFailure for Spawn/EarlyExit errors.
+        // A Handshake error (race between EOF and child exit) gives Unknown.
+        // Both are valid outcomes from a failing proxy command.
+        assert!(
+            matches!(
+                resp.diagnostic.category,
+                TestConnectionCategory::ProxyCommandFailure | TestConnectionCategory::Unknown
+            ),
+            "expected ProxyCommandFailure or Unknown, got {:?}",
+            resp.diagnostic.category,
+        );
     }
 
     #[test]
