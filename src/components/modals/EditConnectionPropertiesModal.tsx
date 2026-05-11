@@ -1,7 +1,7 @@
 // Copyright (C) 2026 AnalyseDeCircuit
 // SPDX-License-Identifier: GPL-3.0-only
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Eye, EyeOff, Loader2 } from 'lucide-react';
 import {
@@ -31,6 +31,8 @@ import {
 import { open } from '@tauri-apps/plugin-dialog';
 import { api } from '../../lib/api';
 import type { ConnectionInfo } from '../../types';
+
+type ProxyMode = 'direct' | 'jump' | 'command';
 
 type EditConnectionPropertiesModalProps = {
   open: boolean;
@@ -63,6 +65,8 @@ export const EditConnectionPropertiesModal = ({
   const [group, setGroup] = useState('');
   const [color, setColor] = useState('');
   const [postConnectCommand, setPostConnectCommand] = useState('');
+  const [proxyMode, setProxyMode] = useState<ProxyMode>('direct');
+  const [proxyCommand, setProxyCommand] = useState('');
   const [groups, setGroups] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -89,6 +93,17 @@ export const EditConnectionPropertiesModal = ({
       setGroup(connection.group || 'Ungrouped');
       setColor(connection.color || '');
       setPostConnectCommand(connection.post_connect_command || '');
+      // Initialize proxy mode from connection
+      if (connection.proxy_command?.trim()) {
+        setProxyMode('command');
+        setProxyCommand(connection.proxy_command);
+      } else if ((connection.proxy_chain?.length ?? 0) > 0) {
+        setProxyMode('jump');
+        setProxyCommand('');
+      } else {
+        setProxyMode('direct');
+        setProxyCommand('');
+      }
       api.getGroups().then(setGroups).catch(() => setGroups([]));
     }
   }, [isOpen, connection]);
@@ -156,12 +171,26 @@ export const EditConnectionPropertiesModal = ({
     }
   };
 
+  const handleProxyModeChange = useCallback((next: ProxyMode) => {
+    if (next === proxyMode) return;
+    if (proxyMode === 'command' && next !== 'command') {
+      setProxyCommand('');
+    }
+    setProxyMode(next);
+  }, [proxyMode]);
+
   const handleSave = async () => {
     const conn = connectionRef.current;
     if (!conn || !host || !username) return;
     setSaving(true);
     setError('');
     try {
+      const proxyFields =
+        proxyMode === 'command' && proxyCommand.trim()
+          ? { proxy_command: proxyCommand.trim() }
+          : proxyMode === 'jump' && (conn.proxy_chain?.length ?? 0) > 0
+          ? { proxy_chain: conn.proxy_chain }
+          : {};
       await api.saveConnection({
         id: conn.id,
         name: name || `${username}@${host}`,
@@ -177,6 +206,7 @@ export const EditConnectionPropertiesModal = ({
         color: color || undefined,
         tags: conn.tags,
         post_connect_command: postConnectCommand.trim(),
+        ...proxyFields,
       });
       onOpenChange(false);
       onSaved?.();
@@ -392,6 +422,69 @@ export const EditConnectionPropertiesModal = ({
             <p className="text-xs text-theme-text-muted">
               {t('modals.new_connection.post_connect_command_hint')}
             </p>
+          </div>
+
+          {/* Proxy mode */}
+          <div className="grid gap-2">
+            {/* TODO(i18n): Task 27 mirrors these to all 12 locales */}
+            <Label>{t('modals.proxy.section_title')}</Label>
+            <div role="radiogroup" aria-label={t('modals.proxy.section_title')} className="flex gap-4">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="radio"
+                  name="edit-proxy-mode"
+                  aria-label={t('modals.proxy.mode_direct')}
+                  checked={proxyMode === 'direct'}
+                  onChange={() => handleProxyModeChange('direct')}
+                />
+                <span className="text-sm">{t('modals.proxy.mode_direct')}</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="radio"
+                  name="edit-proxy-mode"
+                  aria-label={t('modals.proxy.mode_jump')}
+                  checked={proxyMode === 'jump'}
+                  onChange={() => handleProxyModeChange('jump')}
+                />
+                <span className="text-sm">{t('modals.proxy.mode_jump')}</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="radio"
+                  name="edit-proxy-mode"
+                  aria-label={t('modals.proxy.mode_command')}
+                  checked={proxyMode === 'command'}
+                  onChange={() => handleProxyModeChange('command')}
+                />
+                <span className="text-sm">{t('modals.proxy.mode_command')}</span>
+              </label>
+            </div>
+
+            {proxyMode === 'jump' && (connection?.proxy_chain?.length ?? 0) > 0 && (
+              <div className="text-xs text-theme-text-muted pt-1">
+                {t('modals.new_connection.proxy_chain.count', { count: connection!.proxy_chain!.length })}
+              </div>
+            )}
+
+            {proxyMode === 'command' && (
+              <div className="space-y-2 pt-1">
+                {/* TODO(i18n): Task 27 mirrors these to all 12 locales */}
+                <textarea
+                  value={proxyCommand}
+                  onChange={(e) => setProxyCommand(e.target.value)}
+                  placeholder={t('modals.proxy.command_placeholder')}
+                  rows={3}
+                  className="w-full rounded-md border border-theme-border bg-theme-bg p-2 text-sm font-mono resize-none focus:outline-none focus:ring-1 focus:ring-theme-border-strong"
+                />
+                <p className="text-xs text-theme-text-muted">
+                  {t('modals.proxy.command_tokens_help')}
+                </p>
+                <p className="text-xs text-yellow-600">
+                  {t('modals.proxy.command_security_warning')}
+                </p>
+              </div>
+            )}
           </div>
 
           {/* Color */}
