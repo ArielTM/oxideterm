@@ -28,6 +28,7 @@ pub mod known_hosts;
 mod openssh_auth_integration_tests;
 pub mod preflight;
 mod proxy;
+mod proxy_command;
 #[cfg(test)]
 mod proxy_integration_tests;
 mod session;
