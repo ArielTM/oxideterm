@@ -30,6 +30,8 @@ pub mod preflight;
 mod proxy;
 mod proxy_command;
 #[cfg(test)]
+mod test_common;
+#[cfg(test)]
 mod proxy_integration_tests;
 mod session;
 
