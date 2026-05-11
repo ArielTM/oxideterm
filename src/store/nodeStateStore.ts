@@ -10,7 +10,14 @@ import type { NodeState, NodeStateEvent, NodeStateSnapshot, NodeReadiness } from
 
 export interface NodeStateEntry {
   snapshot: NodeStateSnapshot;
+  /** True once we've observed any event OR loaded the initial snapshot. */
   ready: boolean;
+  /** True only after `applySnapshot` has run for this node. Distinct from
+   *  `ready` so that a partial-state event (e.g. `sftpReady`) doesn't make
+   *  `ensureNode` think it can skip the snapshot fetch and leave `readiness`
+   *  stranded at its initial `'disconnected'` value.
+   */
+  snapshotLoaded: boolean;
 }
 
 const INITIAL_STATE: NodeState = {
@@ -24,6 +31,7 @@ const INITIAL_ENTRY: NodeStateEntry = {
     generation: 0,
   },
   ready: false,
+  snapshotLoaded: false,
 };
 
 interface NodeStateStore {
@@ -46,13 +54,19 @@ export const useNodeStateStore = create<NodeStateStore>()(
       set((state) => {
         const prev = state.entries.get(nodeId);
         if (prev && snapshot.generation < prev.snapshot.generation) {
-          return state;
+          // Older snapshot than what events have already advanced us to.
+          // Still mark snapshotLoaded so ensureNode stops retrying.
+          if (prev.snapshotLoaded) return state;
+          const entries = new Map(state.entries);
+          entries.set(nodeId, { ...prev, snapshotLoaded: true });
+          return { entries };
         }
 
         const entries = new Map(state.entries);
         entries.set(nodeId, {
           snapshot,
           ready: true,
+          snapshotLoaded: true,
         });
         return { entries };
       });
@@ -91,6 +105,10 @@ export const useNodeStateStore = create<NodeStateStore>()(
             generation: event.generation,
           },
           ready: true,
+          // Don't claim snapshotLoaded on a partial event — ensureNode
+          // should still call node_get_state to fill in any unrelated fields
+          // (e.g. an early sftpReady event leaves readiness untouched).
+          snapshotLoaded: current.snapshotLoaded,
         });
         return { entries };
       });
@@ -98,7 +116,11 @@ export const useNodeStateStore = create<NodeStateStore>()(
 
     ensureNode: async (nodeId) => {
       const existing = get().entries.get(nodeId);
-      if (existing?.ready) return;
+      // Skip only when the initial snapshot has actually been fetched.
+      // `ready` alone is misleading: it gets set true by any event (e.g.
+      // an early `sftpReady`) even though `readiness` still holds the
+      // initial `'disconnected'` placeholder.
+      if (existing?.snapshotLoaded) return;
 
       const pending = get().pendingLoads.get(nodeId);
       if (pending) return pending;
@@ -117,6 +139,7 @@ export const useNodeStateStore = create<NodeStateStore>()(
                 generation: 0,
               },
               ready: true,
+              snapshotLoaded: true,
             });
             return { entries };
           });
@@ -165,7 +188,7 @@ export const useNodeStateStore = create<NodeStateStore>()(
     resetNode: (nodeId) => {
       set((state) => {
         const entries = new Map(state.entries);
-        entries.set(nodeId, INITIAL_ENTRY);
+        entries.set(nodeId, { ...INITIAL_ENTRY });
         const pendingLoads = new Map(state.pendingLoads);
         pendingLoads.delete(nodeId);
         return { entries, pendingLoads };

@@ -458,7 +458,16 @@ pub async fn set_tree_node_connection(
     // after registration stay stuck in 'disconnected' readiness.
     if let Some(entry) = connection_registry.get_connection(&connection_id) {
         let conn_state = entry.state().await;
+        tracing::debug!(
+            "set_tree_node_connection: emitting catch-up state for connection {} (node {}) state={:?}",
+            connection_id, node_id, conn_state
+        );
         emitter.emit_state_from_connection(&connection_id, &conn_state, "registered");
+    } else {
+        tracing::warn!(
+            "set_tree_node_connection: connection {} not found in registry — no catch-up event emitted (node {})",
+            connection_id, node_id
+        );
     }
 
     Ok(())
