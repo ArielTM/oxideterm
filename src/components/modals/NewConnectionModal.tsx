@@ -39,7 +39,7 @@ import {
   continueSessionTreeConnectPlan,
   type SessionTreeConnectPlan,
 } from '../../lib/sessionTreeConnectPlan';
-import { buildTestConnectionRequest } from '../../lib/testConnectionRequest';
+import { assertSingleProxyMode, buildTestConnectionRequest } from '../../lib/testConnectionRequest';
 import { AddJumpServerDialog } from './AddJumpServerDialog';
 import { HostKeyConfirmDialog } from './HostKeyConfirmDialog';
 import { Plus, Trash2, Key, Lock, ChevronDown, ChevronRight, Info } from 'lucide-react';
@@ -53,6 +53,8 @@ import {
 } from '../ui/tooltip';
 
 const SAVE_CONNECTION_KEY = 'oxideterm.saveConnection';
+
+type ProxyMode = 'direct' | 'jump' | 'command';
 
 type ConnectFormRequest = {
   displayName?: string;
@@ -108,6 +110,8 @@ export const NewConnectionModal = () => {
   const [groups, setGroups] = useState<string[]>([]);
 
   const [proxyServers, setProxyServers] = useState<ProxyHopConfig[]>([]);
+  const [proxyMode, setProxyMode] = useState<ProxyMode>('direct');
+  const [proxyCommand, setProxyCommand] = useState('');
   const [showAddJumpDialog, setShowAddJumpDialog] = useState(false);
   const [proxyChainExpanded, setProxyChainExpanded] = useState(false);
   const [agentAvailable, setAgentAvailable] = useState<boolean | null>(null);
@@ -119,7 +123,7 @@ export const NewConnectionModal = () => {
   const [testHostKeyStatus, setTestHostKeyStatus] = useState<HostKeyStatus | null>(null);
   const [pendingTestRequest, setPendingTestRequest] = useState<TestConnectionRequest | null>(null);
   const isComposingRef = useRef(false);
-  const kbiDisabledForProxyChain = proxyServers.length > 0;
+  const kbiDisabledForProxyChain = proxyServers.length > 0 || proxyMode === 'command';
   const currentConnectStep = pendingProxyConnectPlan
     ? pendingProxyConnectPlan.steps[pendingProxyConnectPlan.currentIndex]
     : pendingConnectRequest
@@ -163,7 +167,13 @@ export const NewConnectionModal = () => {
 
     if (saveConnection) {
       try {
-        await api.saveConnection({
+        const saveProxyFields =
+          proxyMode === 'jump' && proxyServers.length > 0
+            ? { proxy_chain: proxyServers }
+            : proxyMode === 'command' && proxyCommand.trim()
+            ? { proxy_command: proxyCommand.trim() }
+            : {};
+        const saveReq = {
           name: name || `${request.username}@${request.host}`,
           group: group === 'Ungrouped' ? null : (group || null),
           host: request.host,
@@ -179,8 +189,10 @@ export const NewConnectionModal = () => {
           tags: [],
           agent_forwarding: request.agentForwarding,
           post_connect_command: normalizedPostConnectCommand || null,
-          proxy_chain: proxyServers.length > 0 ? proxyServers : undefined,
-        });
+          ...saveProxyFields,
+        };
+        assertSingleProxyMode(saveReq);
+        await api.saveConnection(saveReq);
         window.dispatchEvent(new CustomEvent('saved-connections-changed'));
       } catch (saveErr) {
         console.error('Failed to save connection:', saveErr);
@@ -203,6 +215,8 @@ export const NewConnectionModal = () => {
     password,
     postConnectCommand,
     proxyServers,
+    proxyMode,
+    proxyCommand,
     saveConnection,
     savePassword,
     t,
@@ -270,6 +284,18 @@ export const NewConnectionModal = () => {
     }
   };
 
+  const handleProxyModeChange = (next: ProxyMode) => {
+    if (next === proxyMode) return;
+    // Clear the inactive field's state on transition.
+    if (proxyMode === 'jump' && next !== 'jump') {
+      setProxyServers([]);
+    }
+    if (proxyMode === 'command' && next !== 'command') {
+      setProxyCommand('');
+    }
+    setProxyMode(next);
+  };
+
   // Load groups and check agent availability when modal opens
   useEffect(() => {
     if (modals.newConnection) {
@@ -285,8 +311,17 @@ export const NewConnectionModal = () => {
         setAuthType(quickConnectData.authType ?? 'password');
         setKeyPath(quickConnectData.keyPath ?? '');
         setCertPath(quickConnectData.certPath ?? '');
-        setProxyServers(quickConnectData.proxyChain ?? []);
-        setProxyChainExpanded((quickConnectData.proxyChain?.length ?? 0) > 0);
+        if ((quickConnectData as { proxyCommand?: string }).proxyCommand?.trim()) {
+          setProxyMode('command');
+          setProxyCommand((quickConnectData as { proxyCommand?: string }).proxyCommand!);
+        } else if ((quickConnectData.proxyChain?.length ?? 0) > 0) {
+          setProxyMode('jump');
+          setProxyServers(quickConnectData.proxyChain ?? []);
+          setProxyChainExpanded(true);
+        } else {
+          setProxyMode('direct');
+          setProxyServers([]);
+        }
       }
     }
   }, [modals.newConnection, quickConnectData]);
@@ -367,14 +402,17 @@ export const NewConnectionModal = () => {
   };
 
   const canConnect = () => {
-    if (proxyServers.length > 0) {
-      return proxyServers.every(server => server.host && server.username);
+    if (proxyMode === 'command') {
+      return !!(host && username && proxyCommand.trim());
     }
-    return host && username;
+    if (proxyMode === 'jump' && proxyServers.length > 0) {
+      return proxyServers.every(server => server.host && server.username) && !!(host && username);
+    }
+    return !!(host && username);
   };
 
   const handleConnect = async () => {
-    if (proxyServers.length > 0) {
+    if (proxyMode === 'jump' && proxyServers.length > 0) {
       if (!proxyServers.every(server => server.host && server.username)) return;
     } else {
       if (!host || !username) return;
@@ -402,7 +440,7 @@ export const NewConnectionModal = () => {
         postConnectCommand,
       };
 
-      if (proxyServers.length > 0) {
+      if (proxyMode === 'jump' && proxyServers.length > 0) {
         const expandResult = await expandManualPreset({
           savedConnectionId: `manual:${Date.now()}`,
           hops: proxyServers.map((hop) => ({
@@ -489,6 +527,18 @@ export const NewConnectionModal = () => {
     }
     setTesting(true);
     try {
+      const proxyChainHops = proxyMode === 'jump'
+        ? proxyServers.map((hop) => ({
+            host: hop.host,
+            port: hop.port,
+            username: hop.username,
+            authType: hop.auth_type,
+            password: hop.password,
+            keyPath: hop.key_path,
+            certPath: hop.cert_path,
+            passphrase: hop.passphrase,
+          }))
+        : [];
       const request = buildTestConnectionRequest({
         host,
         port: parseInt(port) || 22,
@@ -499,19 +549,17 @@ export const NewConnectionModal = () => {
         keyPath,
         certPath,
         passphrase,
-        proxyChain: proxyServers.map((hop) => ({
-          host: hop.host,
-          port: hop.port,
-          username: hop.username,
-          authType: hop.auth_type,
-          password: hop.password,
-          keyPath: hop.key_path,
-          certPath: hop.cert_path,
-          passphrase: hop.passphrase,
-        })),
+        proxyChain: proxyChainHops,
       });
 
-      if (request.proxy_chain?.length) {
+      // Attach proxy_command if in command mode
+      if (proxyMode === 'command' && proxyCommand.trim()) {
+        (request as Record<string, unknown>).proxy_command = proxyCommand.trim();
+      }
+
+      assertSingleProxyMode(request);
+
+      if (proxyMode === 'command' || request.proxy_chain?.length) {
         await executeTestConnection(request);
         return;
       }
@@ -738,6 +786,8 @@ export const NewConnectionModal = () => {
           resetPendingProxyConnectPlan();
           setTestHostKeyStatus(null);
           setPendingTestRequest(null);
+          setProxyMode('direct');
+          setProxyCommand('');
           // 清除代理链中的密码
           setProxyServers(prev => prev.map(p => ({ ...p, password: undefined, passphrase: undefined })));
         }
@@ -1050,108 +1100,174 @@ export const NewConnectionModal = () => {
           </div>
 
           <div className="border-t border-theme-border rounded-lg p-4">
-            <div className="flex items-center justify-between mb-4">
-              <div className="text-lg font-semibold">{t('modals.new_connection.proxy_chain.title')}</div>
-              <div className="flex items-center gap-2">
-                {proxyServers.length > 0 && (
-                  <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setProxyChainExpanded(!proxyChainExpanded)}
-                    >
-                    {proxyChainExpanded ? (
-                      <ChevronDown className="h-4 w-4" />
-                    ) : (
-                      <ChevronRight className="h-4 w-4" />
-                    )}
-                  </Button>
-                )}
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setShowAddJumpDialog(true)}
-                >
-                  <Plus className="h-4 w-4 mr-2" />
-                  {t('modals.new_connection.proxy_chain.add_jump')}
-                </Button>
-              </div>
+            {/* TODO(i18n): Task 27 mirrors these to all 12 locales */}
+            <div className="text-lg font-semibold mb-3">{t('modals.proxy.section_title')}</div>
+
+            {/* Proxy mode radio group */}
+            <div role="radiogroup" aria-label={t('modals.proxy.section_title')} className="flex gap-4 mb-4">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="radio"
+                  name="proxy-mode"
+                  aria-label={t('modals.proxy.mode_direct')}
+                  checked={proxyMode === 'direct'}
+                  onChange={() => handleProxyModeChange('direct')}
+                />
+                <span className="text-sm">{t('modals.proxy.mode_direct')}</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="radio"
+                  name="proxy-mode"
+                  aria-label={t('modals.proxy.mode_jump')}
+                  checked={proxyMode === 'jump'}
+                  onChange={() => handleProxyModeChange('jump')}
+                />
+                <span className="text-sm">{t('modals.proxy.mode_jump')}</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="radio"
+                  name="proxy-mode"
+                  aria-label={t('modals.proxy.mode_command')}
+                  checked={proxyMode === 'command'}
+                  onChange={() => handleProxyModeChange('command')}
+                />
+                <span className="text-sm">{t('modals.proxy.mode_command')}</span>
+              </label>
             </div>
-   
-            {proxyChainExpanded ? (
-              <div className="space-y-2 max-h-[250px] overflow-y-auto">
-                {proxyServers.length === 0 ? (
-                  <div className="text-center text-theme-text-muted py-6">
-                    {t('modals.new_connection.proxy_chain.empty')}
+
+            {/* ProxyJump pane */}
+            {proxyMode === 'jump' && (
+              <>
+                <div className="flex items-center justify-between mb-2">
+                  <div className="flex items-center gap-2">
+                    {proxyServers.length > 0 && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setProxyChainExpanded(!proxyChainExpanded)}
+                      >
+                        {proxyChainExpanded ? (
+                          <ChevronDown className="h-4 w-4" />
+                        ) : (
+                          <ChevronRight className="h-4 w-4" />
+                        )}
+                      </Button>
+                    )}
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setShowAddJumpDialog(true)}
+                  >
+                    <Plus className="h-4 w-4 mr-2" />
+                    {t('modals.new_connection.proxy_chain.add_jump')}
+                  </Button>
+                </div>
+
+                {proxyChainExpanded ? (
+                  <div className="space-y-2 max-h-[250px] overflow-y-auto">
+                    {proxyServers.length === 0 ? (
+                      <div className="text-center text-theme-text-muted py-6">
+                        {t('modals.new_connection.proxy_chain.empty')}
+                      </div>
+                    ) : (
+                      <>
+                        {proxyServers.map((server, index) => (
+                          <div key={server.id} className="relative">
+                            <div className="absolute left-1/2 top-0 bottom-0 w-0.5 -translate-x-1/2">
+                              {index > 0 && (
+                                <div className="absolute top-1/2 -translate-y-1/2 w-8 h-0.5 bg-theme-text-muted" />
+                              )}
+                              <div className="absolute top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-theme-bg border-2 border-theme-border-strong flex items-center justify-center">
+                                {server.auth_type === 'key' || server.auth_type === 'default_key' ? (
+                                  <Key className="h-4 w-4 text-theme-text-muted" />
+                                ) : (
+                                  <Lock className="h-4 w-4 text-theme-text-muted" />
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="flex items-start gap-6 pl-12">
+                              <div className="flex-1 border border-theme-border rounded-lg p-3 space-y-2">
+                                <div className="flex items-center justify-between">
+                                  <div className="text-sm font-medium text-theme-text-muted">
+                                    {index + 1}. {t('modals.new_connection.proxy_chain.jump_server')}
+                                  </div>
+                                  <Button
+                                    variant="ghost"
+                                    size="icon"
+                                    onClick={() => handleRemoveJumpServer(index)}
+                                    className="h-6 w-6 p-0"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5 text-theme-text-muted hover:text-red-500" />
+                                  </Button>
+                                </div>
+                                <div className="space-y-1">
+                                  <div className="text-sm">
+                                    <span className="text-theme-text-muted">{t('modals.new_connection.proxy_chain.host')}:</span>
+                                    <span className="font-medium ml-2">{server.host}</span>
+                                  </div>
+                                  <div className="text-sm">
+                                    <span className="text-theme-text-muted">{t('modals.new_connection.proxy_chain.port')}:</span>
+                                    <span className="font-medium ml-2">{server.port}</span>
+                                  </div>
+                                  <div className="text-sm">
+                                    <span className="text-theme-text-muted">{t('modals.new_connection.proxy_chain.username')}:</span>
+                                    <span className="font-medium ml-2">{server.username}</span>
+                                  </div>
+                                  <div className="text-sm">
+                                    <span className="text-theme-text-muted">{t('modals.new_connection.proxy_chain.auth')}:</span>
+                                    <span className="font-medium ml-2">
+                                      {server.auth_type === 'key' ? t('modals.new_connection.auth_key') :
+                                       server.auth_type === 'certificate' ? t('modals.new_connection.auth_certificate') :
+                                       server.auth_type === 'default_key' ? t('modals.new_connection.auth_default_key') :
+                                       server.auth_type === 'agent' ? t('modals.new_connection.auth_agent') :
+                                       t('modals.new_connection.auth_password')}
+                                    </span>
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </>
+                    )}
                   </div>
                 ) : (
-                  <>
-                    {proxyServers.map((server, index) => (
-                      <div key={server.id} className="relative">
-                        <div className="absolute left-1/2 top-0 bottom-0 w-0.5 -translate-x-1/2">
-                          {index > 0 && (
-                            <div className="absolute top-1/2 -translate-y-1/2 w-8 h-0.5 bg-theme-text-muted" />
-                          )}
-                          <div className="absolute top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-theme-bg border-2 border-theme-border-strong flex items-center justify-center">
-                            {server.auth_type === 'key' || server.auth_type === 'default_key' ? (
-                              <Key className="h-4 w-4 text-theme-text-muted" />
-                            ) : (
-                              <Lock className="h-4 w-4 text-theme-text-muted" />
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="flex items-start gap-6 pl-12">
-                          <div className="flex-1 border border border-theme-border rounded-lg p-3 space-y-2">
-                            <div className="flex items-center justify-between">
-                              <div className="text-sm font-medium text-theme-text-muted">
-                                {index + 1}. {t('modals.new_connection.proxy_chain.jump_server')}
-                              </div>
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                onClick={() => handleRemoveJumpServer(index)}
-                                className="h-6 w-6 p-0"
-                              >
-                                <Trash2 className="h-3.5 w-3.5 text-theme-text-muted hover:text-red-500" />
-                              </Button>
-                            </div>
-                            <div className="space-y-1">
-                              <div className="text-sm">
-                                <span className="text-theme-text-muted">{t('modals.new_connection.proxy_chain.host')}:</span>
-                                <span className="font-medium ml-2">{server.host}</span>
-                              </div>
-                              <div className="text-sm">
-                                <span className="text-theme-text-muted">{t('modals.new_connection.proxy_chain.port')}:</span>
-                                <span className="font-medium ml-2">{server.port}</span>
-                              </div>
-                              <div className="text-sm">
-                                <span className="text-theme-text-muted">{t('modals.new_connection.proxy_chain.username')}:</span>
-                                <span className="font-medium ml-2">{server.username}</span>
-                              </div>
-                              <div className="text-sm">
-                                <span className="text-theme-text-muted">{t('modals.new_connection.proxy_chain.auth')}:</span>
-                                <span className="font-medium ml-2">
-                                  {server.auth_type === 'key' ? t('modals.new_connection.auth_key') :
-                                   server.auth_type === 'certificate' ? t('modals.new_connection.auth_certificate') :
-                                   server.auth_type === 'default_key' ? t('modals.new_connection.auth_default_key') :
-                                   server.auth_type === 'agent' ? t('modals.new_connection.auth_agent') :
-                                   t('modals.new_connection.auth_password')}
-                                </span>
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </>
+                  <div className="text-center text-theme-text-muted py-4">
+                    {proxyServers.length === 0 ? (
+                      t('modals.new_connection.proxy_chain.empty')
+                    ) : (
+                      t('modals.new_connection.proxy_chain.count', { count: proxyServers.length })
+                    )}
+                  </div>
                 )}
-              </div>
-            ) : (
-              <div className="text-center text-theme-text-muted py-6">
-                {proxyServers.length === 0 ? (
-                  t('modals.new_connection.proxy_chain.empty')
-                ) : (
-                  t('modals.new_connection.proxy_chain.count', { count: proxyServers.length })
+              </>
+            )}
+
+            {/* ProxyCommand pane */}
+            {proxyMode === 'command' && (
+              <div className="space-y-3">
+                {/* TODO(i18n): Task 27 mirrors these to all 12 locales */}
+                <textarea
+                  value={proxyCommand}
+                  onChange={(e) => setProxyCommand(e.target.value)}
+                  placeholder={t('modals.proxy.command_placeholder')}
+                  rows={3}
+                  className="w-full rounded-md border border-theme-border bg-theme-bg p-2 text-sm font-mono resize-none focus:outline-none focus:ring-1 focus:ring-theme-border-strong"
+                />
+                <p className="text-xs text-theme-text-muted">
+                  {t('modals.proxy.command_tokens_help')}
+                </p>
+                <p className="text-xs text-yellow-600">
+                  {t('modals.proxy.command_security_warning')}
+                </p>
+                {!proxyCommand.trim() && (
+                  <p className="text-xs text-red-500">
+                    {t('modals.proxy.command_required')}
+                  </p>
                 )}
               </div>
             )}
