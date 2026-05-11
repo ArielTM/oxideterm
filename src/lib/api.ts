@@ -268,9 +268,10 @@ export type TestConnectionCategory =
   | 'key_material'
   | 'agent'
   | 'protocol'
+  | 'proxy_command_failure'
   | 'unknown';
 
-export type TestConnectionLocationKind = 'jump_host' | 'target';
+export type TestConnectionLocationKind = 'jump_host' | 'target' | 'proxy_command';
 
 export type TestConnectionLocation = {
   kind: TestConnectionLocationKind;

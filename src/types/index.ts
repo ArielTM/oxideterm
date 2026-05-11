@@ -429,6 +429,7 @@ export interface ConnectRequest {
   name?: string;
   group?: string;
   proxy_chain?: ProxyHopConfig[];
+  proxy_command?: string;
 }
 
 // Persisted Session Types
@@ -552,6 +553,7 @@ export interface ConnectionInfo {
   agent_forwarding?: boolean;
   post_connect_command?: string | null;
   proxy_chain?: ProxyHopInfo[];
+  proxy_command?: string;
 }
 
 export interface OxideMetadata {
@@ -700,6 +702,7 @@ export interface SaveConnectionRequest {
   agent_forwarding?: boolean;
   post_connect_command?: string | null;
   proxy_chain?: SaveProxyHopRequest[];
+  proxy_command?: string;
 }
 
 /** Proxy hop request with credentials for save_connection */
