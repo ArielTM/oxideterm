@@ -33,6 +33,8 @@ mod proxy_command;
 mod test_common;
 #[cfg(test)]
 mod proxy_integration_tests;
+#[cfg(test)]
+mod proxy_command_integration_tests;
 mod session;
 
 pub use agent::{SshAgentClient, is_agent_available};

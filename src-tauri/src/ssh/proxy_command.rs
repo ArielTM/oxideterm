@@ -578,8 +578,8 @@ pub async fn connect_via_proxy_command_for_test(
     let handler = ClientHandler::with_trust(
         spec.target_host.clone(),
         spec.target_port,
-        true,  // strict during test — we want to surface host-key issues
-        None,
+        false, // non-strict: ephemeral test server keys are never in known_hosts
+        Some(false), // trust for this session only (don't persist)
         false,
         None,
     );
