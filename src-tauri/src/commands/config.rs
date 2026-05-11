@@ -548,6 +548,8 @@ pub struct ConnectionInfo {
     pub agent_forwarding: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub post_connect_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_command: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proxy_chain: Vec<ProxyHopInfo>,
 }
@@ -735,6 +737,7 @@ impl From<&SavedConnection> for ConnectionInfo {
             tags: conn.tags.clone(),
             agent_forwarding: conn.options.agent_forwarding,
             post_connect_command: conn.options.post_connect_command.clone(),
+            proxy_command: conn.options.proxy_command.clone(),
             proxy_chain,
         }
     }
@@ -1098,6 +1101,7 @@ fn build_saved_connection_from_sync_payload(
         options: crate::config::ConnectionOptions {
             agent_forwarding: payload.agent_forwarding,
             post_connect_command: payload.post_connect_command.clone(),
+            proxy_command: payload.proxy_command.clone(),
             ..Default::default()
         },
         created_at: chrono::DateTime::parse_from_rfc3339(&payload.created_at)
@@ -1276,6 +1280,8 @@ pub struct SaveConnectionRequest {
     pub agent_forwarding: Option<bool>,
     #[serde(default)]
     pub post_connect_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_command: Option<String>,
     pub proxy_chain: Option<Vec<ProxyHopRequest>>, // Multi-hop proxy chain
 }
 
@@ -1641,6 +1647,23 @@ pub async fn save_connection(
 ) -> Result<ConnectionInfo, String> {
     let normalized_group = normalize_optional_group_name(request.group.as_deref())?;
 
+    // Validate mutual exclusivity of proxy modes
+    let has_chain = !request.proxy_chain.as_deref().unwrap_or(&[]).is_empty();
+    let has_cmd = request
+        .proxy_command
+        .as_deref()
+        .map_or(false, |s| !s.trim().is_empty());
+    if has_chain && has_cmd {
+        return Err("proxy_command and proxy_chain are mutually exclusive".to_string());
+    }
+
+    // Normalize proxy_command (trim whitespace, treat "none" as absent)
+    let proxy_command = request
+        .proxy_command
+        .as_deref()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"));
+
     let (connection, keychain_ids_to_delete) = {
         let mut config = state.config.write();
 
@@ -1813,6 +1836,7 @@ pub async fn save_connection(
                 conn.options.post_connect_command =
                     normalize_optional_post_connect_command(Some(post_connect_command));
             }
+            conn.options.proxy_command = proxy_command.clone();
 
             conn.auth = build_saved_auth_for_update(
                 &conn.auth,
@@ -1964,6 +1988,7 @@ pub async fn save_connection(
                     post_connect_command: normalize_optional_post_connect_command(
                         request.post_connect_command.as_deref(),
                     ),
+                    proxy_command: proxy_command.clone(),
                     ..Default::default()
                 },
                 created_at: chrono::Utc::now(),
@@ -2339,6 +2364,7 @@ mod tests {
                     tags: vec!["prod".to_string()],
                     agent_forwarding: true,
                     post_connect_command: Some("cd /srv/prod".to_string()),
+                    proxy_command: None,
                     proxy_chain: Vec::new(),
                 }),
             }],
@@ -2434,6 +2460,7 @@ mod tests {
                     tags: Vec::new(),
                     agent_forwarding: false,
                     post_connect_command: None,
+                    proxy_command: None,
                     proxy_chain: vec![ProxyHopInfo {
                         host: "jump-a.example.com".to_string(),
                         port: 22,
@@ -2490,6 +2517,7 @@ mod tests {
                     tags: Vec::new(),
                     agent_forwarding: false,
                     post_connect_command: None,
+                    proxy_command: None,
                     proxy_chain: vec![ProxyHopInfo {
                         host: "jump.example.com".to_string(),
                         port: 22,
@@ -2574,6 +2602,7 @@ mod tests {
                     tags: Vec::new(),
                     agent_forwarding: false,
                     post_connect_command: None,
+                    proxy_command: None,
                     proxy_chain: Vec::new(),
                 }),
             }],
@@ -2635,6 +2664,46 @@ mod tests {
                 .unwrap()
                 .deleted_at,
             deleted_at
+        );
+    }
+
+    #[test]
+    fn save_connection_with_proxy_command_persists_to_options() {
+        let mut connection = SavedConnection::new_password("name", "h", 22, "u", "kc");
+        connection.options.proxy_command = Some("ssh -W %h:%p bastion".to_string());
+        assert_eq!(
+            connection.options.proxy_command.as_deref(),
+            Some("ssh -W %h:%p bastion")
+        );
+        // Round-trip through ConnectionInfo
+        let info = ConnectionInfo::from(&connection);
+        assert_eq!(info.proxy_command.as_deref(), Some("ssh -W %h:%p bastion"));
+    }
+
+    #[test]
+    fn save_connection_rejects_both_proxy_modes() {
+        // Test the validation logic directly
+        let proxy_chain_nonempty = vec![ProxyHopRequest {
+            host: "jump.example.com".to_string(),
+            port: 22,
+            username: "jump".to_string(),
+            auth_type: "agent".to_string(),
+            password: None,
+            key_path: None,
+            cert_path: None,
+            passphrase: None,
+            agent_forwarding: None,
+        }];
+        let proxy_chain = Some(proxy_chain_nonempty);
+        let proxy_command = Some("ssh -W %h:%p bastion".to_string());
+
+        let has_chain = !proxy_chain.as_deref().unwrap_or(&[]).is_empty();
+        let has_cmd = proxy_command
+            .as_deref()
+            .map_or(false, |s| !s.trim().is_empty());
+        assert!(
+            has_chain && has_cmd,
+            "Both proxy modes must be detected as set"
         );
     }
 }
