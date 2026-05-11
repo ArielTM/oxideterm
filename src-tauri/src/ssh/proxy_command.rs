@@ -43,13 +43,14 @@ fn quote_unix(value: &str) -> String {
 }
 
 #[cfg(windows)]
-fn is_quotable_windows(_value: &str) -> bool {
-    unreachable!("Task 5 implements Windows quoting")
+fn is_quotable_windows(value: &str) -> bool {
+    !value.chars().any(|c| matches!(c, '\0' | '\r' | '\n' | '%' | '"'))
 }
 
 #[cfg(windows)]
-fn quote_windows(_value: &str) -> String {
-    unreachable!("Task 5 implements Windows quoting")
+fn quote_windows(value: &str) -> String {
+    let escaped = value.replace('"', "\"\"");
+    format!("\"{}\"", escaped)
 }
 
 /// Expand `%h %p %r %n %%` tokens in a ProxyCommand template.
@@ -206,5 +207,30 @@ mod tests {
         s.alias = Some("alias\rfoo".to_string());
         let err = expand_tokens(&s).unwrap_err();
         assert!(matches!(err, ExpandError::UnsafeAlias(ref v) if v == "alias\rfoo"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn expand_tokens_windows_basic() {
+        let out = expand_tokens(&spec("ssh -W %h:%p")).unwrap();
+        assert_eq!(out, "ssh -W \"example.com\":\"22\"");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn expand_tokens_windows_doubles_internal_double_quote() {
+        let mut s = spec("echo %h");
+        s.target_host = "a\"b".to_string();
+        let out = expand_tokens(&s).unwrap();
+        assert_eq!(out, "echo \"a\"\"b\"");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn expand_tokens_windows_rejects_percent_in_hostname() {
+        let mut s = spec("ssh %h");
+        s.target_host = "evil%PATH%".to_string();
+        let err = expand_tokens(&s).unwrap_err();
+        assert!(matches!(err, ExpandError::UnsafeHostname(_)));
     }
 }
