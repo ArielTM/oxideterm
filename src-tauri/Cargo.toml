@@ -12,6 +12,12 @@ edition = "2024"
 name = "oxideterm_lib"
 crate-type = ["rlib"]
 
+[[bin]]
+name = "proxy_bridge"
+path = "tests/bin/proxy_bridge.rs"
+test = false
+bench = false
+
 [features]
 default = ["local-terminal", "wsl-graphics"]
 # Local terminal support (PTY) - disable for mobile builds
@@ -40,7 +46,7 @@ mimalloc = "0.1"
 # full = rt-multi-thread + io-util + io-std + net + time + process + macros + sync + signal + fs + tracing + parking_lot
 # 我们需要：rt-multi-thread(spawn), net(TcpListener), sync(mpsc/RwLock), time(timeout/sleep), macros(select!)
 # process: needed by wsl-graphics for Child/Command on Windows
-tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "io-util", "process"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "io-util", "io-std", "process"] }
 
 # SSH Protocol
 russh = { version = "0.59", default-features = false, features = ["ring", "rsa", "flate2"] }
