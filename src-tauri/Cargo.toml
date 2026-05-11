@@ -5,6 +5,7 @@ description = "A modern SSH terminal client built with Rust and Tauri"
 authors = ["OxideTerm Team"]
 license = "GPL-3.0-only"
 edition = "2024"
+default-run = "oxideterm"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
