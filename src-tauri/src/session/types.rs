@@ -50,6 +50,9 @@ pub struct SessionConfig {
     /// Expected fingerprint captured during preflight confirmation
     #[serde(default)]
     pub expected_host_key_fingerprint: Option<String>,
+    /// Optional ProxyCommand template for this session
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_command: Option<String>,
 }
 
 fn default_cols() -> u32 {
@@ -80,6 +83,7 @@ impl SessionConfig {
             agent_forwarding: false,
             trust_host_key: None,
             expected_host_key_fingerprint: None,
+            proxy_command: None,
         }
     }
 
@@ -103,6 +107,7 @@ impl SessionConfig {
             agent_forwarding: false,
             trust_host_key: None,
             expected_host_key_fingerprint: None,
+            proxy_command: None,
         }
     }
 

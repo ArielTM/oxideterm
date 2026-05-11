@@ -564,6 +564,7 @@ pub async fn create_terminal(
         agent_forwarding,
         trust_host_key: None,
         expected_host_key_fingerprint: None,
+        proxy_command: None, // session attaches to an existing connection; no new transport
     };
 
     // 在 SessionRegistry 创建 session

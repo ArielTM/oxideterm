@@ -99,6 +99,9 @@ pub struct NodeConnection {
     /// Enable SSH agent forwarding
     #[serde(default)]
     pub agent_forwarding: bool,
+    /// Optional ProxyCommand template for this connection
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_command: Option<String>,
 }
 
 impl NodeConnection {
@@ -111,6 +114,7 @@ impl NodeConnection {
             auth: AuthMethod::Agent,
             display_name: None,
             agent_forwarding: false,
+            proxy_command: None,
         }
     }
 

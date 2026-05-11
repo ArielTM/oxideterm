@@ -59,6 +59,8 @@ pub struct ConnectServerRequest {
     pub display_name: Option<String>,
     #[serde(default)]
     pub agent_forwarding: bool,
+    #[serde(default)]
+    pub proxy_command: Option<String>,
 }
 
 fn default_auth_type() -> String {
@@ -108,6 +110,9 @@ pub struct HopInfo {
     pub passphrase: Option<String>,
     #[serde(default)]
     pub agent_forwarding: bool,
+    /// ProxyCommand template — only meaningful on the target; ignored for hops
+    #[serde(default)]
+    pub proxy_command: Option<String>,
 }
 
 /// 会话树摘要信息
@@ -192,11 +197,13 @@ fn build_connection(
     auth: AuthMethod,
     display_name: Option<String>,
     agent_forwarding: bool,
+    proxy_command: Option<String>,
 ) -> NodeConnection {
     let mut conn = NodeConnection::new(host, port, username);
     conn.auth = auth;
     conn.display_name = display_name;
     conn.agent_forwarding = agent_forwarding;
+    conn.proxy_command = proxy_command;
     conn
 }
 
@@ -254,6 +261,7 @@ pub async fn add_root_node(
         auth,
         request.display_name,
         request.agent_forwarding,
+        request.proxy_command,
     );
 
     let mut tree = state.tree.write().await;
@@ -287,6 +295,7 @@ pub async fn tree_drill_down(
         auth,
         request.display_name,
         request.agent_forwarding,
+        None, // DrillDown nodes are ProxyJump children; ProxyCommand does not apply
     );
 
     let mut tree = state.tree.write().await;
@@ -344,6 +353,7 @@ pub async fn expand_manual_preset(
             auth,
             None,
             hop.agent_forwarding,
+            None, // hops are ProxyJump-style; ProxyCommand only applies to the target
         ));
     }
 
@@ -361,6 +371,7 @@ pub async fn expand_manual_preset(
         target_auth,
         None,
         request.target.agent_forwarding,
+        request.target.proxy_command.clone(),
     );
 
     // 展开为树节点
@@ -781,6 +792,7 @@ mod tests {
             passphrase: None,
             display_name: Some("Example".to_string()),
             agent_forwarding: false,
+            proxy_command: None,
         };
 
         let auth = build_root_auth(&request).unwrap();
@@ -1016,6 +1028,7 @@ pub async fn connect_tree_node(
             agent_forwarding: node.connection.agent_forwarding,
             trust_host_key: request.trust_host_key,
             expected_host_key_fingerprint: request.expected_host_key_fingerprint.clone(),
+            proxy_command: node.connection.proxy_command.clone(),
         };
 
         (config, node.parent_id.clone())
@@ -1251,6 +1264,7 @@ pub async fn connect_manual_preset(
             auth,
             None,
             hop.agent_forwarding,
+            None, // hops are ProxyJump-style; ProxyCommand only applies to the target
         ));
     }
 
@@ -1268,6 +1282,7 @@ pub async fn connect_manual_preset(
         target_auth,
         None,
         request.target.agent_forwarding,
+        request.target.proxy_command.clone(),
     );
 
     // 2. 展开为树节点
@@ -1326,6 +1341,7 @@ pub async fn connect_manual_preset(
                 agent_forwarding: node.connection.agent_forwarding,
                 trust_host_key: None,
                 expected_host_key_fingerprint: None,
+                proxy_command: node.connection.proxy_command.clone(),
             };
 
             // 获取父节点的 SSH 连接 ID（如果有）
@@ -1602,6 +1618,9 @@ pub async fn expand_auto_route(
     );
     target_conn.auth = target_auth;
     target_conn.display_name = request.display_name.or(target_config.display_name.clone());
+    // TODO(v2): propagate proxy_command from topology node's saved-connection backing data
+    // to target_conn.proxy_command when TopologyNode carries that field. Auto-route +
+    // ProxyCommand is deferred out of v1 scope.
 
     // 6. Generate route_id
     let route_id = uuid::Uuid::new_v4().to_string();

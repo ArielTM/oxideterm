@@ -248,6 +248,7 @@ export async function connectToSaved(
         certPath: savedConn.cert_path,
         passphrase: savedConn.passphrase,
         agentForwarding: savedConn.agent_forwarding,
+        proxyCommand: savedConn.proxy_command || undefined,
       };
 
       const request = {
@@ -322,6 +323,7 @@ export async function connectToSaved(
         passphrase: savedConn.passphrase,
         displayName: savedConn.name,
         agentForwarding: savedConn.agent_forwarding,
+        proxyCommand: savedConn.proxy_command || undefined,
       });
 
       return continueConnectToSavedPlan({

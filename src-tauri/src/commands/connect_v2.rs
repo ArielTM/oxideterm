@@ -365,6 +365,7 @@ pub async fn establish_connection(
         agent_forwarding: false,
         trust_host_key: request.trust_host_key,
         expected_host_key_fingerprint: request.expected_host_key_fingerprint.clone(),
+        proxy_command: request.proxy_command.clone(),
     };
 
     // 检查是否有可复用的连接

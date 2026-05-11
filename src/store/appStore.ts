@@ -1538,6 +1538,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
           keyPath: savedConn.key_path,
           passphrase: savedConn.passphrase,
           agentForwarding: savedConn.agent_forwarding,
+          proxyCommand: savedConn.proxy_command || undefined,
         };
 
         const request: ConnectPresetChainRequest = {
@@ -1617,6 +1618,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
           keyPath: savedConn.key_path,
           passphrase: savedConn.passphrase,
           displayName: savedConn.name,
+          proxyCommand: savedConn.proxy_command || undefined,
         });
 
         // 自动连接新创建的节点

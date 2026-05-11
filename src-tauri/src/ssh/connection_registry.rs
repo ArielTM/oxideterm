@@ -1164,6 +1164,31 @@ impl SshConnectionRegistry {
         );
 
         // 转换 SessionConfig 到 SshConfig
+        let proxy_command_spec = match config
+            .proxy_command
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(template) => match crate::ssh::proxy_command::ProxyCommandSpec::from_template(
+                template,
+                config.host.clone(),
+                config.port,
+                config.username.clone(),
+                config.name.clone(),
+            ) {
+                Ok(spec) => Some(spec),
+                Err(crate::ssh::proxy_command::SpecError::Disabled) => None,
+                Err(e) => {
+                    return Err(ConnectionRegistryError::ConnectionFailed(format!(
+                        "Invalid ProxyCommand template: {}",
+                        e
+                    )));
+                }
+            },
+            None => None,
+        };
+
         let ssh_config = SshConfig {
             host: config.host.clone(),
             port: config.port,
@@ -1195,7 +1220,7 @@ impl SshConnectionRegistry {
             cols: config.cols,
             rows: config.rows,
             proxy_chain: None,
-            proxy_command: None,
+            proxy_command: proxy_command_spec,
             strict_host_key_checking: false,
             trust_host_key: config.trust_host_key,
             expected_host_key_fingerprint: config.expected_host_key_fingerprint.clone(),
@@ -3349,6 +3374,7 @@ mod tests {
                 agent_forwarding: false,
                 trust_host_key: None,
                 expected_host_key_fingerprint: None,
+                proxy_command: None,
             },
             handle_controller: {
                 // 创建一个 mock controller
@@ -3441,6 +3467,7 @@ mod tests {
                 agent_forwarding: false,
                 trust_host_key: None,
                 expected_host_key_fingerprint: None,
+                proxy_command: None,
             },
             handle_controller: HandleController::new(tx),
             state: RwLock::new(ConnectionState::Active),

@@ -1493,6 +1493,7 @@ export interface ConnectServerRequest {
   passphrase?: string;
   displayName?: string;
   agentForwarding?: boolean;
+  proxyCommand?: string;
 }
 
 /**
@@ -1525,6 +1526,8 @@ export interface HopInfo {
   certPath?: string;
   passphrase?: string;
   agentForwarding?: boolean;
+  /** ProxyCommand template — only meaningful on the target; ignored for hops */
+  proxyCommand?: string;
 }
 
 /**

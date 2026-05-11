@@ -107,6 +107,7 @@ export const EditConnectionModal: React.FC<EditConnectionModalProps> = ({
           keyPath: authType === 'key' || authType === 'certificate' ? keyPath : undefined,
           certPath: authType === 'certificate' ? certPath : undefined,
           passphrase: (authType === 'key' || authType === 'certificate') && passphrase ? passphrase : undefined,
+          proxyCommand: connection.proxy_command || undefined,
         };
 
         // Expand the preset into a session tree node
