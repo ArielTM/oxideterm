@@ -2233,6 +2233,7 @@ mod tests {
             identity_file: None,
             certificate_file: Some("/tmp/certs/prod-cert".to_string()),
             proxy_chain: Vec::new(),
+            proxy_command: None,
         };
 
         let error = ensure_resolved_host_can_connect(&resolved).unwrap_err();
@@ -2881,7 +2882,10 @@ pub async fn import_ssh_host(
         port: resolved.port,
         username,
         auth,
-        options: Default::default(),
+        options: crate::config::ConnectionOptions {
+            proxy_command: resolved.proxy_command.clone(),
+            ..Default::default()
+        },
         created_at: chrono::Utc::now(),
         last_used_at: None,
         updated_at: Some(chrono::Utc::now()),
@@ -2990,7 +2994,10 @@ pub async fn import_ssh_hosts(
             port: resolved.port,
             username,
             auth,
-            options: Default::default(),
+            options: crate::config::ConnectionOptions {
+                proxy_command: resolved.proxy_command.clone(),
+                ..Default::default()
+            },
             created_at: chrono::Utc::now(),
             last_used_at: None,
             updated_at: Some(chrono::Utc::now()),

@@ -125,6 +125,8 @@ pub struct ResolvedSshConfigHost {
     pub certificate_file: Option<String>,
     #[serde(default)]
     pub proxy_chain: Vec<ResolvedProxyJumpHost>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_command: Option<String>,
 }
 
 /// A parsed SSH config host entry (Enhanced)
@@ -453,6 +455,7 @@ struct ResolveAccumulator {
     certificate_file: Option<String>,
     proxy_jump_seen: bool,
     proxy_jump: Vec<ProxyJumpHost>,
+    proxy_command: Option<String>,
 }
 
 fn resolve_ssh_config_alias_content_internal(
@@ -537,6 +540,11 @@ fn resolve_ssh_config_alias_content_internal(
                             accumulator.proxy_jump.push(proxy_host);
                         }
                     }
+                }
+            }
+            "proxycommand" if accumulator.proxy_command.is_none() => {
+                if !value.eq_ignore_ascii_case("none") {
+                    accumulator.proxy_command = Some(value.to_string());
                 }
             }
             _ => {}
@@ -662,6 +670,7 @@ pub fn resolve_ssh_config_host_content(
         identity_file: resolved.identity_file,
         certificate_file: resolved.certificate_file,
         proxy_chain,
+        proxy_command: resolved.proxy_command,
     }))
 }
 
@@ -783,13 +792,8 @@ pub fn parse_ssh_config_content(content: &str) -> Result<Vec<SshConfigHost>, Ssh
                     }
                 }
                 "proxycommand" => {
-                    if value.to_lowercase() != "none" {
+                    if !value.eq_ignore_ascii_case("none") {
                         host.proxy_command = Some(value.to_string());
-                        warn!(
-                            "ProxyCommand is not supported by OxideTerm, use ProxyJump instead. \
-                             Host '{}' has ProxyCommand: {}",
-                            host.alias, value
-                        );
                     }
                 }
                 "localforward" => {
@@ -1457,5 +1461,33 @@ Host included-host
         assert_eq!(hosts.len(), 2);
         assert_eq!(hosts[0].alias, "included-host");
         assert_eq!(hosts[1].alias, "included-host");
+    }
+
+    #[test]
+    fn test_parse_proxycommand_populates_field() {
+        let content = "Host foo\n  ProxyCommand ssh -W %h:%p bastion\n";
+        let hosts = parse_ssh_config_content(content).unwrap();
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(
+            hosts[0].proxy_command.as_deref(),
+            Some("ssh -W %h:%p bastion")
+        );
+    }
+
+    #[test]
+    fn test_parse_proxycommand_none_is_ignored() {
+        for none_value in ["none", "NONE", "None"] {
+            let content = format!("Host foo\n  ProxyCommand {}\n", none_value);
+            let hosts = parse_ssh_config_content(&content).unwrap();
+            assert_eq!(hosts[0].proxy_command, None, "case: {}", none_value);
+        }
+    }
+
+    #[test]
+    fn test_parse_proxycommand_and_proxyjump_in_same_host() {
+        let content = "Host foo\n  ProxyJump bastion\n  ProxyCommand sh -c true\n";
+        let hosts = parse_ssh_config_content(content).unwrap();
+        assert_eq!(hosts[0].proxy_command.as_deref(), Some("sh -c true"));
+        assert_eq!(hosts[0].proxy_jump.len(), 1);
     }
 }
