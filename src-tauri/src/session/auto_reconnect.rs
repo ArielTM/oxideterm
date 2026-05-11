@@ -19,6 +19,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::AppHandle;
 use tracing::info;
 
+use crate::ssh::SshError;
+
 use super::registry::SessionRegistry;
 use crate::commands::forwarding::ForwardingRegistry;
 
@@ -91,4 +93,20 @@ impl AutoReconnectService {
     // 🛑 已移除: restore_port_forwards
     // 🛑 已移除: reconnect_all_disconnected
     // 🛑 已移除: pause_all / resume_all
+}
+
+/// Return `true` if the error indicates the proxy command can never succeed
+/// (e.g. ENOENT — the binary doesn't exist).
+///
+/// Used to short-circuit retry loops: there is no point backing off and
+/// retrying when the proxy binary is missing from the filesystem.
+///
+/// Note: The auto-reconnect engine is currently neutralized (frontend-driven
+/// reconnect only). This function is provided as API surface for callers that
+/// implement their own retry policy (e.g. a future reconnect engine or the
+/// frontend's `connect_tree_node` command handler).
+#[allow(dead_code)]
+pub(crate) fn is_permanent_proxy_failure(err: &SshError) -> bool {
+    let msg = err.to_string();
+    msg.contains("ProxyCommand failed to start") && msg.to_lowercase().contains("no such file")
 }
