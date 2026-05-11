@@ -16,11 +16,19 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use parking_lot::Mutex;
+use russh::client::{self, Handle};
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tracing::{debug, info, warn};
 
+use super::auth::{
+    authenticate_certificate_best_algo, authenticate_password, authenticate_publickey_best_algo,
+    build_client_config, ensure_auth_success, load_certificate_auth_material,
+    load_private_key_material, try_none_auth_probe, DEFAULT_AUTH_TIMEOUT_SECS,
+};
+use super::client::ClientHandler;
+use super::config::AuthMethod;
 use super::error::SshError;
 
 /// `AsyncRead + AsyncWrite` over a spawned child's stdin/stdout.
@@ -355,6 +363,167 @@ pub fn spawn_proxy_command(expanded: &str) -> Result<(ProxyCommandStream, ChildG
     let guard = ChildGuard::new(child, stderr_tail);
     let stream = ProxyCommandStream::new(stdout, stdin);
     Ok((stream, guard))
+}
+
+/// Result of a successful ProxyCommand connect.
+///
+/// Owns both the SSH handle and the `ChildGuard`. Dropping closes the
+/// SSH handle (russh sends disconnect) and kills the child.
+pub struct ProxyCommandConnection {
+    pub target_handle: Handle<ClientHandler>,
+    _child_guard: ChildGuard,
+}
+
+impl ProxyCommandConnection {
+    pub fn into_parts(self) -> (Handle<ClientHandler>, ChildGuard) {
+        let ProxyCommandConnection { target_handle, _child_guard } = self;
+        (target_handle, _child_guard)
+    }
+}
+
+/// Run the full connect: spawn child, handshake, authenticate.
+///
+/// Failures are collapsed to `SshError` for the production path. The test
+/// button calls `connect_via_proxy_command_for_test` for a structured error
+/// enum (see Task 12).
+pub async fn connect_via_proxy_command(
+    spec: &ProxyCommandSpec,
+    target_auth: &AuthMethod,
+    timeout_secs: u64,
+    trust_host_key: Option<bool>,
+    expected_host_key_fingerprint: Option<String>,
+    strict_host_key_checking: bool,
+    agent_forwarding: bool,
+) -> Result<ProxyCommandConnection, SshError> {
+    let expanded = expand_tokens(spec)
+        .map_err(|e| SshError::ConnectionFailed(format!("ProxyCommand token expansion failed: {}", e)))?;
+
+    // Outer timeout matches direct + ProxyJump (Spec section 6.2).
+    tokio::time::timeout(
+        Duration::from_secs(timeout_secs),
+        connect_inner(
+            &expanded,
+            spec,
+            target_auth,
+            trust_host_key,
+            expected_host_key_fingerprint,
+            strict_host_key_checking,
+            agent_forwarding,
+        ),
+    )
+    .await
+    .map_err(|_| SshError::Timeout(format!(
+        "ProxyCommand connection to {}:{} timed out", spec.target_host, spec.target_port
+    )))?
+}
+
+async fn connect_inner(
+    expanded: &str,
+    spec: &ProxyCommandSpec,
+    target_auth: &AuthMethod,
+    trust_host_key: Option<bool>,
+    expected_host_key_fingerprint: Option<String>,
+    strict: bool,
+    agent_forwarding: bool,
+) -> Result<ProxyCommandConnection, SshError> {
+    let (stream, mut guard) = spawn_proxy_command(expanded)?;
+
+    let ssh_config = Arc::new(build_client_config());
+    let handler = ClientHandler::with_trust(
+        spec.target_host.clone(),
+        spec.target_port,
+        strict,
+        trust_host_key,
+        agent_forwarding,
+        expected_host_key_fingerprint,
+    );
+
+    // Race the handshake against premature child exit.
+    let handshake = client::connect_stream(ssh_config, stream, handler);
+    let mut handle = match race_handshake_with_child_exit(handshake, &mut guard).await? {
+        Some(h) => h,
+        None => unreachable!("race_handshake_with_child_exit returns Some on success"),
+    };
+
+    let scope = format!("SSH auth via ProxyCommand to {}:{}", spec.target_host, spec.target_port);
+    let authenticated = if let Some(result) =
+        try_none_auth_probe(&mut handle, &spec.target_user, &scope).await
+    {
+        result
+    } else {
+        match target_auth {
+            AuthMethod::Password { password } => authenticate_password(
+                &mut handle,
+                &spec.target_user,
+                password,
+                DEFAULT_AUTH_TIMEOUT_SECS,
+                "Password auth via ProxyCommand timed out",
+                "Password auth via ProxyCommand timed out (retry)",
+                "Password auth via ProxyCommand",
+            ).await?,
+            AuthMethod::Key { key_path, passphrase } => {
+                let key = load_private_key_material(key_path, passphrase.as_ref().map(|p| p.as_str()))?;
+                authenticate_publickey_best_algo(&mut handle, &spec.target_user, key).await?
+            }
+            AuthMethod::Agent => {
+                let mut agent = crate::ssh::agent::SshAgentClient::connect().await?;
+                agent.authenticate(&mut handle, spec.target_user.clone()).await?;
+                client::AuthResult::Success
+            }
+            AuthMethod::Certificate { key_path, cert_path, passphrase } => {
+                let (key, cert) = load_certificate_auth_material(
+                    key_path, cert_path, passphrase.as_ref().map(|p| p.as_str()))?;
+                authenticate_certificate_best_algo(&mut handle, &spec.target_user, key, cert).await?
+            }
+            AuthMethod::KeyboardInteractive => {
+                // Per UI rule (NewConnectionModal.tsx), KBI is disabled for
+                // ProxyCommand sessions: nowhere to surface prompts. Defensive
+                // double-check here.
+                return Err(SshError::AuthenticationFailed(
+                    "KeyboardInteractive not supported with ProxyCommand".to_string(),
+                ));
+            }
+        }
+    };
+    ensure_auth_success(&authenticated, "Authentication via ProxyCommand rejected")?;
+
+    Ok(ProxyCommandConnection {
+        target_handle: handle,
+        _child_guard: guard,
+    })
+}
+
+/// Run `handshake_fut`; if the child exits first, drain stderr and return
+/// an `EarlyExit`-flavored `SshError`.
+async fn race_handshake_with_child_exit<F>(
+    handshake_fut: F,
+    guard: &mut ChildGuard,
+) -> Result<Option<Handle<ClientHandler>>, SshError>
+where
+    F: std::future::Future<Output = Result<Handle<ClientHandler>, SshError>>,
+{
+    tokio::pin!(handshake_fut);
+    let child = guard.child.as_mut().expect("ChildGuard holds child during connect");
+    tokio::select! {
+        res = &mut handshake_fut => match res {
+            Ok(h) => Ok(Some(h)),
+            Err(e) => Err(SshError::ConnectionFailed(format!(
+                "SSH handshake over ProxyCommand failed: {}", e
+            ))),
+        },
+        wait = child.wait() => {
+            let code = wait.ok().and_then(|s| s.code());
+            // The stderr reader task has its own copy of the pipe; the tail
+            // may already be partially populated. Give it 100ms to drain.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let tail = guard.stderr_tail.lock().snapshot();
+            let escaped: String = tail.escape_default().take(512).collect();
+            Err(SshError::ConnectionFailed(format!(
+                "ProxyCommand exited (code {:?}) before SSH handshake. stderr: {}",
+                code, escaped
+            )))
+        }
+    }
 }
 
 #[cfg(test)]
