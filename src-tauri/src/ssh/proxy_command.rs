@@ -31,6 +31,37 @@ pub enum ExpandError {
     UnsafeAlias(String),
 }
 
+/// Expand `%h %p %r %n %%` tokens in a ProxyCommand template.
+///
+/// This is the pure form *without* shell quoting — for the first pass.
+/// Quoting is layered on top in a later step.
+pub fn expand_tokens(spec: &ProxyCommandSpec) -> Result<String, ExpandError> {
+    let alias = spec.alias.as_deref().unwrap_or(spec.target_host.as_str());
+    let port = spec.target_port.to_string();
+
+    let mut out = String::with_capacity(spec.template.len());
+    let mut chars = spec.template.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('h') => out.push_str(&spec.target_host),
+            Some('p') => out.push_str(&port),
+            Some('r') => out.push_str(&spec.target_user),
+            Some('n') => out.push_str(alias),
+            Some('%') => out.push('%'),
+            Some(other) => {
+                out.push('%');
+                out.push(other);
+            }
+            None => out.push('%'),
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -47,8 +78,45 @@ mod tests {
 
     #[test]
     fn expand_tokens_basic_substitutes_all_supported_tokens() {
-        // Will fail until expand_tokens is implemented.
         let out = expand_tokens(&spec("ssh -W %h:%p %r@%n %%done")).unwrap();
         assert_eq!(out, "ssh -W example.com:22 alice@prod %done");
+    }
+
+    #[test]
+    fn expand_tokens_no_tokens_returns_unchanged() {
+        let out = expand_tokens(&spec("plain text")).unwrap();
+        assert_eq!(out, "plain text");
+    }
+
+    #[test]
+    fn expand_tokens_repeated_tokens_all_replaced() {
+        let out = expand_tokens(&spec("%h-%h-%p")).unwrap();
+        assert_eq!(out, "example.com-example.com-22");
+    }
+
+    #[test]
+    fn expand_tokens_alias_falls_back_to_host_when_none() {
+        let mut s = spec("%n");
+        s.alias = None;
+        let out = expand_tokens(&s).unwrap();
+        assert_eq!(out, "example.com");
+    }
+
+    #[test]
+    fn expand_tokens_double_percent_yields_literal_percent() {
+        let out = expand_tokens(&spec("%%h")).unwrap();
+        assert_eq!(out, "%h");
+    }
+
+    #[test]
+    fn expand_tokens_unknown_token_preserved() {
+        let out = expand_tokens(&spec("%X-%h")).unwrap();
+        assert_eq!(out, "%X-example.com");
+    }
+
+    #[test]
+    fn expand_tokens_trailing_percent_preserved() {
+        let out = expand_tokens(&spec("end%")).unwrap();
+        assert_eq!(out, "end%");
     }
 }
