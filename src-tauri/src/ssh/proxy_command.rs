@@ -119,7 +119,7 @@ pub fn expand_tokens(spec: &ProxyCommandSpec) -> Result<String, ExpandError> {
     let port_q = quote_fn(&spec.target_port.to_string());
 
     let mut out = String::with_capacity(spec.template.len());
-    let mut chars = spec.template.chars().peekable();
+    let mut chars = spec.template.chars();
     while let Some(c) = chars.next() {
         if c != '%' {
             out.push(c);
@@ -307,5 +307,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(spec.template, "ssh -W %h:%p bastion");
+        assert_eq!(spec.target_host, "example.com");
+        assert_eq!(spec.target_port, 22);
+        assert_eq!(spec.target_user, "alice");
+        assert_eq!(spec.alias.as_deref(), Some("prod"));
     }
 }
